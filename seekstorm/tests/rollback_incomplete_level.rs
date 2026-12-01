@@ -102,7 +102,8 @@ async fn wait_until_indexed(index: &IndexArc, expected: usize) {
 async fn index_documents(index: &IndexArc, from: usize, to: usize) {
     index
         .index_documents((from..to).map(document).collect())
-        .await;
+        .await
+        .unwrap();
     wait_until_indexed(index, to).await;
 }
 
@@ -213,7 +214,7 @@ async fn ram_commit_rolls_back_incomplete_level_without_panicking() {
     // The build commit: 65,600 documents leave a full level plus an incomplete
     // one, and the rollback of that incomplete level runs here already.
     index_documents(&index, 0, DOCUMENTS).await;
-    index.commit().await;
+    index.commit().await.unwrap();
     let after_build = committed_documents(&index).await;
     let levels_after_build = index.read().await.level_count().await;
 
@@ -222,7 +223,7 @@ async fn ram_commit_rolls_back_incomplete_level_without_panicking() {
     for _ in 0..3 {
         index_documents(&index, written, written + PER_COMMIT).await;
         written += PER_COMMIT;
-        index.commit().await;
+        index.commit().await.unwrap();
         after_commits.push(committed_documents(&index).await);
     }
 
@@ -282,7 +283,7 @@ async fn ram_commit_rolls_back_incomplete_level_without_panicking() {
 
     index_documents(&reopened, written, written + PER_COMMIT).await;
     written += PER_COMMIT;
-    reopened.commit().await;
+    reopened.commit().await.unwrap();
     let after_reopen_commit = committed_documents(&reopened).await;
     let after_reopen_searchable = committed_count(&reopened, "common").await;
     let after_reopen_last_tail = committed_count(&reopened, &format!("tail{}", written - 1)).await;

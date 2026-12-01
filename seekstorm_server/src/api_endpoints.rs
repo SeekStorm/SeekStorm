@@ -22,9 +22,10 @@ use seekstorm::{
     },
     ingest::IndexPdfBytes,
     iterator::{GetIterator, IteratorResult},
-    search::{QueryRewriting, ResultType, Search, SearchRequest, SearchResult},
+    search::{QueryRewriting, ResultType, SearchRequest, SearchResult},
 };
 
+use crate::swarm::ServerSearch;
 use crate::{VERSION, http_server::calculate_hash};
 
 const APIKEY_PATH: &str = "apikey.json";
@@ -474,7 +475,7 @@ pub(crate) async fn commit_index_api(index_arc: &IndexArc) -> Result<u64, String
     let indexed_doc_count = index_ref.indexed_doc_count().await;
 
     drop(index_ref);
-    index_arc_clone.commit().await;
+    let _ = index_arc_clone.commit().await;
 
     Ok(indexed_doc_count as u64)
 }
@@ -657,7 +658,7 @@ pub(crate) async fn index_document_api(
     index_arc: &IndexArc,
     document: Document,
 ) -> Result<usize, String> {
-    index_arc.index_document(document, FileType::None).await;
+    let _ = index_arc.index_document(document, FileType::None).await;
 
     Ok(index_arc.read().await.indexed_doc_count().await)
 }
@@ -743,7 +744,7 @@ pub(crate) async fn index_documents_api(
     index_arc: &IndexArc,
     document_vec: Vec<Document>,
 ) -> Result<usize, String> {
-    index_arc.index_documents(document_vec).await;
+    let _ = index_arc.index_documents(document_vec).await;
     Ok(index_arc.read().await.indexed_doc_count().await)
 }
 
@@ -850,7 +851,7 @@ pub(crate) async fn update_document_api(
     index_arc: &IndexArc,
     id_document: (u64, Document),
 ) -> Result<u64, String> {
-    index_arc.update_document(id_document).await;
+    let _ = index_arc.update_document(id_document).await;
     Ok(index_arc.read().await.indexed_doc_count().await as u64)
 }
 
@@ -858,7 +859,7 @@ pub(crate) async fn update_documents_api(
     index_arc: &IndexArc,
     id_document_vec: Vec<(u64, Document)>,
 ) -> Result<u64, String> {
-    index_arc.update_documents(id_document_vec).await;
+    let _ = index_arc.update_documents(id_document_vec).await;
     Ok(index_arc.read().await.indexed_doc_count().await as u64)
 }
 
@@ -898,7 +899,7 @@ pub(crate) async fn delete_document_by_parameter_api(
     index_arc: &IndexArc,
     document_id: u64,
 ) -> Result<u64, String> {
-    index_arc.delete_document(document_id).await;
+    let _ = index_arc.delete_document(document_id).await;
     Ok(index_arc.read().await.indexed_doc_count().await as u64)
 }
 
@@ -945,7 +946,7 @@ pub(crate) async fn delete_document_by_object_api(
     index_arc: &IndexArc,
     document_id: u64,
 ) -> Result<u64, String> {
-    index_arc.delete_document(document_id).await;
+    let _ = index_arc.delete_document(document_id).await;
     Ok(index_arc.read().await.indexed_doc_count().await as u64)
 }
 
@@ -953,7 +954,7 @@ pub(crate) async fn delete_documents_by_object_api(
     index_arc: &IndexArc,
     document_id_vec: Vec<u64>,
 ) -> Result<u64, String> {
-    index_arc.delete_documents(document_id_vec).await;
+    let _ = index_arc.delete_documents(document_id_vec).await;
     Ok(index_arc.read().await.indexed_doc_count().await as u64)
 }
 
@@ -961,7 +962,7 @@ pub(crate) async fn delete_documents_by_query_api(
     index_arc: &IndexArc,
     search_request: SearchRequest<'_>,
 ) -> Result<u64, String> {
-    index_arc
+    let _ = index_arc
         .delete_documents_by_query(
             search_request
                 .result_type(ResultType::Topk)
@@ -1129,7 +1130,7 @@ pub(crate) async fn get_iterator_api_post(
 
 pub(crate) async fn clear_index_api(index_arc: &IndexArc) -> Result<u64, String> {
     let mut index_mut = index_arc.write().await;
-    index_mut.clear_index().await;
+    let _ = index_mut.clear_index().await;
     Ok(index_mut.indexed_doc_count().await as u64)
 }
 
@@ -1307,7 +1308,7 @@ pub(crate) async fn query_index_api(
 ) -> SearchResult {
     let start_time = Instant::now();
 
-    let result_object = index_arc.search(search_request).await;
+    let result_object = index_arc.search_swarm(search_request).await;
 
     let elapsed_time = start_time.elapsed().as_nanos();
 

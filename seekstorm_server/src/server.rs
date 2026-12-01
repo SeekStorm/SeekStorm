@@ -16,7 +16,7 @@ use seekstorm::{
         IngestCsv, IngestJson, IngestPdf, display_index_info, ingest_sift, read_fvecs, read_ivecs,
     },
     iterator::GetIterator,
-    search::{QueryType, ResultType, Search, SearchMode, SearchRequest},
+    search::{QueryType, ResultType, SearchMode, SearchRequest},
     utils::dir_size,
     vector::{Embedding, Inference, Model, Quantization, cluster_stats},
     vector_similarity::{AnnMode, VectorSimilarity},
@@ -43,6 +43,7 @@ use tabled::{
 };
 use tokio::sync::RwLock;
 
+use crate::swarm::ServerSearch;
 use crate::{
     MASTER_KEY_SECRET, VERSION,
     api_endpoints::{
@@ -406,6 +407,10 @@ pub(crate) async fn initialize(params: HashMap<String, String>) {
 
     drop(apikey_list_mut);
 
+    if let Some(swarm) = crate::swarm::start_from_params(&params).await {
+        crate::swarm::install(swarm);
+    }
+
     let stdin = io::stdin();
     let terminal = stdin.is_terminal();
     let receiver_ctrl_c = ctrl_channel().unwrap();
@@ -507,7 +512,7 @@ pub(crate) async fn initialize(params: HashMap<String, String>) {
                                             let start_time = Instant::now();
 
                                             let result_object_vector = index_arc
-                                            .search(
+                                            .search_swarm(
                                                 SearchRequest {
                                                     query_string: "",
                                                     query_vector: Some(Into::into(query_embedding.clone())),
@@ -632,7 +637,7 @@ pub(crate) async fn initialize(params: HashMap<String, String>) {
                                         let mut recall_set=HashSet::new();
 
                                         let result_object_vector = index_arc
-                                        .search(
+                                        .search_swarm(
                                             SearchRequest {
                                                 query_string: query,
                                                 search_mode:SearchMode::Vector { similarity_threshold , ann_mode: AnnMode::All },
@@ -651,7 +656,7 @@ pub(crate) async fn initialize(params: HashMap<String, String>) {
 
                                          let start_time = Instant::now();
                                         let result_object_vector = index_arc
-                                        .search(
+                                        .search_swarm(
                                             SearchRequest {
                                                 query_string: query,
                                                 search_mode:SearchMode::Vector { similarity_threshold , ann_mode: AnnMode::Nprobe(53) },
@@ -710,7 +715,7 @@ pub(crate) async fn initialize(params: HashMap<String, String>) {
                                     let start_time = Instant::now();
 
                                     let result_object_vector = index_arc
-                                    .search(
+                                    .search_swarm(
                                         SearchRequest {
                                             query_string: query,
                                             query_vector: None,
@@ -761,7 +766,7 @@ pub(crate) async fn initialize(params: HashMap<String, String>) {
                                     let start_time = Instant::now();
 
                                     let result_object_vector = index_arc
-                                    .search(
+                                    .search_swarm(
                                         SearchRequest {
                                             query_string: query,
                                             search_mode:SearchMode::Vector { similarity_threshold , ann_mode: AnnMode::Similaritythreshold(min_cluster_score)},
@@ -796,7 +801,7 @@ pub(crate) async fn initialize(params: HashMap<String, String>) {
 
                                     let start_time = Instant::now();
                                     let result_object_vector = index_arc
-                                    .search(
+                                    .search_swarm(
                                         SearchRequest {
                                             query_string: query,
                                             search_mode:SearchMode::Vector { similarity_threshold , ann_mode: AnnMode::Nprobe(55) },

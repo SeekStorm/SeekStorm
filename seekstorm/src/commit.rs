@@ -22,6 +22,7 @@ use crate::{
         PostingListObjectQuery, ROARING_BLOCK_SIZE, SEGMENT_BLOCK_CAPACITY, Shard, TermObject,
         update_list_max_impact_score, warmup,
     },
+    oplog,
     utils::{
         block_copy, block_copy_mut, read_u8, read_u16, read_u32, read_u64, write_u16, write_u32,
         write_u64,
@@ -66,7 +67,7 @@ pub trait Commit {
     /// 2. if after indexing new documents there won't be more documents indexed (for some time),
     ///    so there won't be (soon) a commit invoked automatically at the next 64k threshold **per shard** or close_index,
     ///    but you still need immediate persistence guarantees on disk to protect against data loss in the event of a crash.
-    async fn commit(&self);
+    async fn commit(&self) -> Result<(), String>;
 }
 
 /// Commit moves indexed documents from the intermediate uncompressed data structure (array lists/HashMap, queryable by realtime search) in RAM
@@ -106,7 +107,10 @@ impl Commit for IndexArc {
     /// 2. if after indexing new documents there won't be more documents indexed (for some time),
     ///    so there won't be (soon) a commit invoked automatically at the next 64k threshold **per shard** or close_index,
     ///    but you still need immediate persistence guarantees on disk to protect against data loss in the event of a crash.
-    async fn commit(&self) {
+    ///
+    /// When this shard is active, the explicit commit is appended to the oplog and the
+    /// generation manifest is published only after file truncation has finished.
+    async fn commit(&self) -> Result<(), String> {
         let index_ref = self.read().await;
 
         let shard_vec = index_ref.shard_vec.clone();
@@ -115,7 +119,7 @@ impl Commit for IndexArc {
         let mut uncommitted_doc_count = 0usize;
         let mut uncommitted_vec_count = 0usize;
 
-        let mut join_set = JoinSet::new();
+        let mut join_set: JoinSet<Result<(usize, usize), String>> = JoinSet::new();
 
         for shard in shard_vec {
             join_set.spawn(async move {
@@ -131,37 +135,59 @@ impl Commit for IndexArc {
                         let doc_delta = indexed_doc_count.saturating_sub(s.committed_doc_count);
                         let vec_delta = s.block_vector_buffer.len();
                         let is_vector_indexing = s.is_vector_indexing;
-                        Some((indexed_doc_count, doc_delta, vec_delta, is_vector_indexing))
+                        let shard_id = s.index_config.id as usize;
+                        let logs = s.replication.logs_shard(shard_id) && !s.replication.applying();
+                        Some((
+                            indexed_doc_count,
+                            doc_delta,
+                            vec_delta,
+                            is_vector_indexing,
+                            shard_id,
+                            logs,
+                            s.replication.clone(),
+                        ))
                     }
                 };
 
-                if let Some((indexed_doc_count, doc_delta, vec_delta, is_vector_indexing)) =
-                    shard_stats
+                if let Some((
+                    indexed_doc_count,
+                    doc_delta,
+                    vec_delta,
+                    is_vector_indexing,
+                    shard_id,
+                    logs,
+                    replication,
+                )) = shard_stats
                 {
                     {
                         let mut s = shard.write().await;
+                        let guard = logs.then(|| oplog::TruncateGuard::arm(replication, shard_id));
                         if is_vector_indexing {
                             s.commit_vector_shard().await;
                         }
                         s.commit_lexical_shard(indexed_doc_count).await;
+                        drop(guard);
+                    }
+                    if logs {
+                        let s = shard.read().await;
+                        oplog::log_commit(&s, false, None)?;
                     }
                     warmup(&shard).await;
-                    (doc_delta, vec_delta)
+                    Ok((doc_delta, vec_delta))
                 } else {
-                    (0usize, 0usize)
+                    Ok((0usize, 0usize))
                 }
             });
         }
 
         while let Some(joined) = join_set.join_next().await {
             match joined {
-                Ok((doc_delta, vec_delta)) => {
+                Ok(Ok((doc_delta, vec_delta))) => {
                     uncommitted_doc_count += doc_delta;
                     uncommitted_vec_count += vec_delta;
                 }
-                Err(e) => {
-                    eprintln!("commit shard task failed: {:?}", e);
-                }
+                Ok(Err(err)) => return Err(err),
+                Err(e) => return Err(format!("commit shard task failed: {e:?}")),
             }
         }
 
@@ -196,6 +222,7 @@ impl Commit for IndexArc {
             }
         }
         drop(index_ref);
+        Ok(())
     }
 }
 

@@ -91,12 +91,12 @@ async fn settle_search(index: &IndexArc, query: &str, query_type: QueryType, exp
 async fn realtime_single_count_excludes_deleted() {
     let index = fresh("tests/index_delete_realtime_single/").await;
     let docs: Vec<_> = (0..5).map(|i| doc(&format!("base doc{i}"))).collect();
-    index.index_documents(docs).await;
-    index.commit().await;
+    index.index_documents(docs).await.unwrap();
+    index.commit().await.unwrap();
     let docs: Vec<_> = (0..5).map(|i| doc(&format!("base extra{i}"))).collect();
-    index.index_documents(docs).await;
+    index.index_documents(docs).await.unwrap();
     settle_search(&index, "base", QueryType::Union, 10).await;
-    index.delete_documents(vec![9, 0]).await;
+    index.delete_documents(vec![9, 0]).await.unwrap();
 
     let topk = search(
         &index,
@@ -123,9 +123,9 @@ async fn realtime_union_count_excludes_deleted() {
     for i in 0..10 {
         docs.push(doc(&format!("beta uniqb{i}")));
     }
-    index.index_documents(docs).await;
+    index.index_documents(docs).await.unwrap();
     settle_search(&index, "alpha beta", QueryType::Union, 20).await;
-    index.delete_documents(vec![0, 1, 10]).await;
+    index.delete_documents(vec![0, 1, 10]).await.unwrap();
 
     let topk = search(
         &index,

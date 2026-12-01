@@ -32,8 +32,7 @@ use seekstorm::index::{
     GetDocumentRequest, GetIteratorRequest, Synonym,
 };
 use seekstorm::search::{
-    DocumentOption, QueryRewriting, QueryType, QueryVector, ResultType, Search, SearchMode,
-    SearchRequest,
+    DocumentOption, QueryRewriting, QueryType, QueryVector, ResultType, SearchMode, SearchRequest,
 };
 
 use seekstorm::vector_similarity::AnnMode;
@@ -62,6 +61,7 @@ use crate::api_endpoints::{
 };
 use crate::api_endpoints::{index_document_api, query_index_api_get, query_index_api_post};
 use crate::multi_tenancy::get_apikey_hash;
+use crate::swarm::ServerSearch;
 use crate::{MASTER_KEY_SECRET, VERSION};
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
@@ -93,6 +93,19 @@ pub(crate) fn status(
         .status(status)
         .body(BoxBody::new(Full::new(error_message.into())))
         .unwrap()
+}
+
+/// Bare indexed-document count. `delete_document_by_docid` and `update_document`
+/// parse the body as `usize`, the same way commit returns its count.
+fn indexed_count_response(
+    result: Result<u64, String>,
+) -> Result<Response<BoxBody<Bytes, Infallible>>, Infallible> {
+    match result {
+        Ok(count) => Ok(Response::new(BoxBody::new(Full::new(
+            count.to_string().into(),
+        )))),
+        Err(error) => HttpServerError::BadRequest(error).into(),
+    }
 }
 
 fn with_cors_headers(
@@ -278,7 +291,7 @@ pub(crate) async fn http_request_handler(
             let index_arc_clone = index_arc.clone();
 
             let search_result = index_arc_clone
-                .search(SearchRequest {
+                .search_swarm(SearchRequest {
                     query_string: "",
                     query_vector: Some(QueryVector::VecF32(query_vector)),
                     query_type_default: QueryType::Intersection,
@@ -1049,10 +1062,7 @@ pub(crate) async fn http_request_handler(
                 update_documents_api(&index_arc_clone, id_document_object_vec).await
             };
 
-            let status_object_json = serde_json::to_vec(&status_object).unwrap();
-            Ok(Response::new(BoxBody::new(Full::new(
-                status_object_json.into(),
-            ))))
+            indexed_count_response(status_object)
         }
 
         ("api", "v1", "index", _, "file", _, &Method::GET) => {
@@ -1190,10 +1200,7 @@ pub(crate) async fn http_request_handler(
                 Ok(document_id) => {
                     let status_object =
                         delete_document_by_parameter_api(&index_arc_clone, document_id).await;
-                    let status_object_json = serde_json::to_vec(&status_object).unwrap();
-                    Ok(Response::new(BoxBody::new(Full::new(
-                        status_object_json.into(),
-                    ))))
+                    indexed_count_response(status_object)
                 }
 
                 Err(_) => {

@@ -392,7 +392,7 @@ impl IndexPdf for IndexArc {
                 ("date".to_string(), json!(creation_timestamp)),
             ]);
 
-            self.index_document(document, file).await;
+            let _ = self.index_document(document, file).await;
 
             if let Ok(ts) = Timestamp::from_second(creation_timestamp) {
                 println!(
@@ -499,7 +499,7 @@ impl IngestPdf for IndexArc {
                         path_recurse(self, data_path, &mut docid).await;
                     }
 
-                    self.commit().await;
+                    let _ = self.commit().await;
 
                     let elapsed_time = start_time.elapsed().as_nanos();
 
@@ -574,7 +574,8 @@ impl IngestJson for IndexArc {
                     reader.seek_relative(-1).unwrap();
 
                     for doc_object in Deserializer::from_reader(reader).into_iter::<Document>() {
-                        self.index_document(doc_object.unwrap(), FileType::None)
+                        let _ = self
+                            .index_document(doc_object.unwrap(), FileType::None)
                             .await;
                     }
                 } else {
@@ -586,8 +587,9 @@ impl IngestJson for IndexArc {
                             .next();
                         match next_obj {
                             Some(doc_object) => {
-                                self.index_document(doc_object.unwrap(), FileType::None)
-                                    .await
+                                let _ = self
+                                    .index_document(doc_object.unwrap(), FileType::None)
+                                    .await;
                             }
                             None => break,
                         }
@@ -600,7 +602,7 @@ impl IngestJson for IndexArc {
                     }
                 }
 
-                self.commit().await;
+                let _ = self.commit().await;
 
                 let elapsed_time = start_time.elapsed().as_nanos();
 
@@ -1108,13 +1110,13 @@ impl IngestCsv for IndexArc {
                         document.insert(schema_vec[i].clone(), json!(element));
                     }
 
-                    index_arc_clone_clone
+                    let _ = index_arc_clone_clone
                         .index_document(document, FileType::None)
                         .await;
                     docid += 1;
                 }
 
-                self.commit().await;
+                let _ = self.commit().await;
 
                 let elapsed_time = start_time.elapsed().as_nanos();
 
@@ -1238,7 +1240,7 @@ pub async fn ingest_sift(
                     ))),
                 )]);
 
-                index_arc.index_document(document, FileType::None).await;
+                let _ = index_arc.index_document(document, FileType::None).await;
 
                 docid += 1;
                 if docid >= max_count.unwrap_or(usize::MAX) {
@@ -1251,7 +1253,7 @@ pub async fn ingest_sift(
                 }
             }
 
-            index_arc.commit().await;
+            let _ = index_arc.commit().await;
 
             let elapsed_time = start_time.elapsed().as_nanos();
 

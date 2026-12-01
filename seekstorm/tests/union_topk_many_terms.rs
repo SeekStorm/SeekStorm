@@ -56,8 +56,8 @@ async fn union_topk_forty_terms() {
             docs.push(doc(&format!("w{t:02} z{i}")));
         }
     }
-    index.index_documents(docs).await;
-    index.commit().await;
+    index.index_documents(docs).await.unwrap();
+    index.commit().await.unwrap();
 
     let query = (0..40)
         .map(|t| format!("w{t:02}"))

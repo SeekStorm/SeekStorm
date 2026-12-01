@@ -26,10 +26,19 @@ mod multi_tenancy;
 #[doc(hidden)]
 mod server;
 #[doc(hidden)]
+mod swarm;
+#[doc(hidden)]
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[doc(hidden)]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
+    // Absent still defaults to "1234" inside MASTER_KEY_SECRET. An explicit blank must not.
+    if let Ok(secret) = env::var("MASTER_KEY_SECRET")
+        && secret.trim().is_empty()
+    {
+        return Err("MASTER_KEY_SECRET is set but empty or whitespace-only".into());
+    }
+
     let args: Vec<String> = env::args().collect();
     let mut params = HashMap::new();
     if args.len() > 1 {

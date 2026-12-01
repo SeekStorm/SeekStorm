@@ -28,7 +28,7 @@
 //! use std::sync::LazyLock;
 //! pub static BASE_URL: &str = "http://127.0.0.1:80";
 //! pub static CLIENT: LazyLock<RestClient> = LazyLock::new(|| RestClient::new());
-//! let result=CLIENT.live(BASE_URL).await;
+//! let _result=CLIENT.live(BASE_URL).await;
 //! # });
 //! ```
 //! ### create API key
@@ -48,7 +48,7 @@
 //!   demo: true,
 //!   ..Default::default()
 //! };
-//! let result = CLIENT
+//! let _result = CLIENT
 //!   .create_apikey(BASE_URL, MASTER_API_KEY, &apikey_quota_object)
 //!   .await;
 //! # });
@@ -62,7 +62,7 @@
 //! pub static DEMO_API_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 //! pub static MASTER_API_KEY: &str = "/iWStCpyfpd/BVlHOFtwnMgrFrmof4jGq/OQDWXQzcM=";
 //! pub static CLIENT: LazyLock<RestClient> = LazyLock::new(|| RestClient::new());
-//! let result = CLIENT
+//! let _result = CLIENT
 //!   .delete_apikey(BASE_URL, DEMO_API_KEY, MASTER_API_KEY)
 //!   .await;
 //! # });
@@ -75,7 +75,7 @@
 //! pub static BASE_URL: &str = "http://127.0.0.1:80";
 //! pub static DEMO_API_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 //! pub static CLIENT: LazyLock<RestClient> = LazyLock::new(|| RestClient::new());
-//! let result = CLIENT
+//! let _result = CLIENT
 //!   .get_apikey_info(BASE_URL, DEMO_API_KEY)
 //!   .await;
 //! # });
@@ -105,7 +105,7 @@
 //!     schema,
 //!     synonyms: Vec::new(),
 //! };
-//! let result = CLIENT
+//! let _result = CLIENT
 //!   .create_index(BASE_URL, DEMO_API_KEY, &create_index_request)
 //!  .await;
 //! # });
@@ -119,7 +119,7 @@
 //! pub static DEMO_API_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 //! pub static CLIENT: LazyLock<RestClient> = LazyLock::new(|| RestClient::new());
 //! let index_id=0;
-//! let result = CLIENT
+//! let _result = CLIENT
 //!   .get_index_info(BASE_URL, DEMO_API_KEY, index_id)
 //!   .await;
 //! # });
@@ -151,7 +151,7 @@
 //! {"title":"title2","body":"body2 test","url":"url2"},
 //! {"title":"title3 test","body":"body3 test","url":"url3"}]"#;
 //! let documents_vec:Vec<Document>=serde_json::from_str(documents_json).unwrap();
-//! CLIENT.index_documents(BASE_URL, DEMO_API_KEY, 0, &documents_vec).await;
+//! let _indexed = CLIENT.index_documents(BASE_URL, DEMO_API_KEY, 0, &documents_vec).await;
 //! # });
 //! ```
 //! ### delete document by document id
@@ -164,7 +164,7 @@
 //! pub static CLIENT: LazyLock<RestClient> = LazyLock::new(|| RestClient::new());
 //! let index_id=0;
 //! let doc_id=1;
-//! CLIENT.delete_document_by_docid(BASE_URL, DEMO_API_KEY, index_id, doc_id).await;
+//! let _deleted = CLIENT.delete_document_by_docid(BASE_URL, DEMO_API_KEY, index_id, doc_id).await;
 //! # });
 //! ```
 //! ### delete documents by document id
@@ -176,7 +176,7 @@
 //! pub static DEMO_API_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 //! pub static CLIENT: LazyLock<RestClient> = LazyLock::new(|| RestClient::new());
 //! let docid_vec=vec![1,2];
-//! CLIENT.delete_documents_by_docid(BASE_URL, DEMO_API_KEY, 0, docid_vec).await;
+//! let _deleted = CLIENT.delete_documents_by_docid(BASE_URL, DEMO_API_KEY, 0, docid_vec).await;
 //! # });
 //! ```
 //! ### delete documents by query
@@ -199,7 +199,7 @@
 //!   query_rewriting: QueryRewriting::SearchOnly,
 //!   ..Default::default()
 //! };
-//! CLIENT.delete_documents_by_query(BASE_URL, DEMO_API_KEY, 0, &search_request_object).await;
+//! let _deleted = CLIENT.delete_documents_by_query(BASE_URL, DEMO_API_KEY, 0, &search_request_object).await;
 //! # });
 //! ```
 //! ### update document
@@ -213,9 +213,9 @@
 //! let id_document_json = r#"
 //! [2,{"title":"title3 test","body":"body3 test","url":"url3"}]"#;
 //! let id_document=serde_json::from_str(id_document_json).unwrap();
-//! CLIENT.update_document(BASE_URL, DEMO_API_KEY, 0, id_document).await;
+//! let _updated = CLIENT.update_document(BASE_URL, DEMO_API_KEY, 0, id_document).await;
 //! // ### commit index
-//! let result = CLIENT.commit_index(BASE_URL, DEMO_API_KEY, 0).await;
+//! let _result = CLIENT.commit_index(BASE_URL, DEMO_API_KEY, 0).await;
 //! # });
 //! ```
 //! ### update documents
@@ -230,9 +230,9 @@
 //! [[1,{"title":"title1 test","body":"body1","url":"url1"}],
 //! [2,{"title":"title3 test","body":"body3 test","url":"url3"}]]"#;
 //! let id_document_vec=serde_json::from_str(id_document_vec_json).unwrap();
-//! CLIENT.update_documents(BASE_URL, DEMO_API_KEY, 0, id_document_vec).await;
+//! let _updated = CLIENT.update_documents(BASE_URL, DEMO_API_KEY, 0, id_document_vec).await;
 //! // ### commit index
-//! let result = CLIENT.commit_index(BASE_URL, DEMO_API_KEY, 0).await;
+//! let _result = CLIENT.commit_index(BASE_URL, DEMO_API_KEY, 0).await;
 //! # });
 //! ```
 //! ### query index
@@ -309,7 +309,7 @@
 //!   include_document: true,
 //!   fields: Vec::new(),
 //! };
-//! let result=CLIENT.document_iterator(BASE_URL, DEMO_API_KEY, index_id,get_iterator_request).await;
+//! let _result=CLIENT.document_iterator(BASE_URL, DEMO_API_KEY, index_id,get_iterator_request).await;
 //! # });
 //! ```
 //! ### index PDF file bytes
@@ -327,7 +327,7 @@
 //! let file_path=Path::new("C:/test.pdf");
 //! let file_date = Timestamp::now().as_second();
 //! let document = fs::read(file_path).unwrap();
-//! let result=CLIENT.index_pdf(BASE_URL, DEMO_API_KEY, index_id, file_path, file_date, document).await;
+//! let _result=CLIENT.index_pdf(BASE_URL, DEMO_API_KEY, index_id, file_path, file_date, document).await;
 //! # });
 //! ```
 //! ### get PDF file bytes
@@ -340,7 +340,7 @@
 //! pub static CLIENT: LazyLock<RestClient> = LazyLock::new(|| RestClient::new());
 //! let index_id=0;
 //! let doc_id=0;
-//! let result=CLIENT.get_pdf(BASE_URL, DEMO_API_KEY, index_id, doc_id).await;
+//! let _result=CLIENT.get_pdf(BASE_URL, DEMO_API_KEY, index_id, doc_id).await;
 //! # });
 //! ```
 //! ### clear index
@@ -352,7 +352,7 @@
 //! pub static DEMO_API_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 //! pub static CLIENT: LazyLock<RestClient> = LazyLock::new(|| RestClient::new());
 //! let index_id=0;
-//! let result=CLIENT.clear_index(BASE_URL, DEMO_API_KEY, index_id).await;
+//! let _result=CLIENT.clear_index(BASE_URL, DEMO_API_KEY, index_id).await;
 //! # });
 //! ```
 //! ### delete index
@@ -364,7 +364,7 @@
 //! pub static DEMO_API_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 //! pub static CLIENT: LazyLock<RestClient> = LazyLock::new(|| RestClient::new());
 //! let index_id=0;
-//! let result=CLIENT.delete_index(BASE_URL, DEMO_API_KEY, index_id).await;
+//! let _result=CLIENT.delete_index(BASE_URL, DEMO_API_KEY, index_id).await;
 //! # });
 //! ```
 

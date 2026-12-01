@@ -73,7 +73,7 @@
 //! let document_json = r#"
 //! {"title":"title1 test","body":"body1","url":"url1"}"#;
 //! let document=serde_json::from_str(document_json).unwrap();
-//! index_arc.index_document(document,FileType::None).await;
+//! index_arc.index_document(document,FileType::None).await.unwrap();
 //! # });
 //! ```
 //! ### index documents
@@ -89,7 +89,7 @@
 //! {"title":"title2","body":"body2 test","url":"url2"},
 //! {"title":"title3 test","body":"body3 test","url":"url3"}]"#;
 //! let documents_vec=serde_json::from_str(documents_json).unwrap();
-//! index_arc.index_documents(documents_vec).await;
+//! index_arc.index_documents(documents_vec).await.unwrap();
 //! # });
 //! ```
 //! ### delete documents by document id
@@ -101,7 +101,7 @@
 //! # let index_arc=open_index(index_path).await.unwrap();
 //! use seekstorm::prelude::*;
 //! let docid_vec=vec![1,2];
-//! index_arc.delete_documents(docid_vec).await;
+//! index_arc.delete_documents(docid_vec).await.unwrap();
 //! # });
 //! ```
 //! ### delete documents by query
@@ -124,7 +124,7 @@
 //!     search_mode: SearchMode::Lexical,
 //!     ..Default::default()
 //! };
-//! index_arc.delete_documents_by_query(delete_request).await;
+//! index_arc.delete_documents_by_query(delete_request).await.unwrap();
 //! # });
 //! ```
 //! ### update documents
@@ -139,9 +139,9 @@
 //! [[1,{"title":"title1 test","body":"body1","url":"url1"}],
 //! [2,{"title":"title3 test","body":"body3 test","url":"url3"}]]"#;
 //! let id_document_vec=serde_json::from_str(id_document_vec_json).unwrap();
-//! index_arc.update_documents(id_document_vec).await;
+//! index_arc.update_documents(id_document_vec).await.unwrap();
 //! // ### commit documents
-//! index_arc.commit().await;
+//! index_arc.commit().await.unwrap();
 //! # });
 //! ```
 //! ### search index
@@ -304,7 +304,7 @@
 //! # use std::path::Path;
 //! # let index_path=Path::new("C:/index/");
 //! # let mut index_arc=open_index(index_path).await.unwrap();
-//! index_arc.write().await.clear_index().await;
+//! index_arc.write().await.clear_index().await.unwrap();
 //! # });
 //! ```
 //! ### delete index
@@ -379,9 +379,9 @@
 //! {"title":"title2","body":"body2 test","url":"url2","town":"Warsaw"},
 //! {"title":"title3 test","body":"body3 test","url":"url3","town":"New York"}]"#;
 //! let documents_vec=serde_json::from_str(documents_json).unwrap();
-//! index_arc.index_documents(documents_vec).await;
+//! index_arc.index_documents(documents_vec).await.unwrap();
 //! // ### commit documents
-//! index_arc.commit().await;
+//! index_arc.commit().await.unwrap();
 //! # });
 //! ```
 //! ### search index
@@ -479,9 +479,13 @@ pub(crate) mod intersection_simd;
 /// Iterator over all documents, also for search with empty query.
 pub mod iterator;
 pub(crate) mod min_heap;
+/// Per-shard oplog, generation manifest, and backup role.
+pub mod oplog;
 /// Convenient re-exports for the most common SeekStorm types and traits.
 pub mod prelude;
 pub(crate) mod realtime_search;
+/// Fan-out planner for committed and uncommitted shard search.
+pub mod remote_fanout;
 /// Search the index for all indexed documents, both for committed and uncommitted documents.
 /// The latter enables true realtime search: documents are available for search in exact the same millisecond they are indexed.
 pub mod search;
