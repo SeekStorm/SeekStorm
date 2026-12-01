@@ -187,8 +187,8 @@ pub fn seal(
 }
 
 fn rand_fill(buf: &mut [u8]) {
-    use rand::RngCore;
-    rand::rngs::OsRng.fill_bytes(buf);
+    use rand::TryRng;
+    rand::rngs::SysRng.try_fill_bytes(buf).expect("OS CSPRNG");
 }
 
 /// Verify both signatures and decrypt. A different secret fails here.

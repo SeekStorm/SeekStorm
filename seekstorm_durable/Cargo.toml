@@ -10,7 +10,7 @@ publish = false
 memmap2 = "0.9.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 
 [lints]
 workspace = true

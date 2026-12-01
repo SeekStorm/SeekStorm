@@ -9,14 +9,14 @@
 //! derived from a passphrase. Argon2id stretches a passphrase only to wrap the
 //! root private key at rest.
 
-use aes_gcm::aead::generic_array::GenericArray;
+use aes_gcm::aead::consts::U12;
 use aes_gcm::aead::{Aead, Payload};
-use aes_gcm::{Aes256Gcm, KeyInit};
+use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
 use ed25519_dalek::{Signature as EdSignature, VerifyingKey as EdPublic};
 use ed25519_dalek::{Signer as EdSigner, SigningKey as EdSecret, Verifier as EdVerifier};
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit as MacKeyInit, Mac};
 use ml_dsa::{
     EncodedSignature, EncodedVerifyingKey, Generate, KeyExport as DsaExport, Keypair as DsaKeypair,
     MlDsa65, Seed, Signature as DsaSignature, Signer as DsaSigner, SigningKey as DsaSecret,
@@ -25,8 +25,8 @@ use ml_dsa::{
 use ml_kem::kem::{Decapsulate, Encapsulate, Kem, Key as KemKey, KeyExport as KemExport};
 use ml_kem::{EncapsulationKey, MlKem768};
 use sha2::Sha384;
-use sha3::Shake256;
-use sha3::digest::{ExtendableOutput, Update, XofReader};
+use shake::Shake256;
+use shake::{ExtendableOutput, Update, XofReader};
 use x25519_dalek::{EphemeralSecret, PublicKey as X25519Public};
 use zeroize::Zeroize;
 
@@ -513,8 +513,8 @@ impl EpochMac {
         if epoch_key.is_empty() {
             return Err(Error::MacRejected);
         }
-        let keyed =
-            <Hmac<Sha384> as Mac>::new_from_slice(epoch_key).map_err(|_| Error::MacRejected)?;
+        let keyed = <Hmac<Sha384> as MacKeyInit>::new_from_slice(epoch_key)
+            .map_err(|_| Error::MacRejected)?;
         Ok(Self { keyed })
     }
 
@@ -662,6 +662,10 @@ pub fn verify_commit_hook(
     .is_ok()
 }
 
+fn gcm_nonce(bytes: &[u8]) -> &Nonce<U12> {
+    <&Nonce<U12>>::try_from(bytes).expect("12-byte nonce")
+}
+
 fn seal_aes(
     key: &[u8; 32],
     nonce: &[u8; 12],
@@ -669,7 +673,7 @@ fn seal_aes(
     plaintext: &[u8],
 ) -> Result<Vec<u8>, Error> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| Error::KeyRejected)?;
-    let nonce = GenericArray::from_slice(nonce);
+    let nonce = gcm_nonce(nonce);
     cipher
         .encrypt(
             nonce,
@@ -688,7 +692,7 @@ fn open_aes(
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, Error> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| Error::KeyRejected)?;
-    let nonce = GenericArray::from_slice(nonce);
+    let nonce = gcm_nonce(nonce);
     cipher
         .decrypt(
             nonce,
@@ -928,7 +932,7 @@ fn seal_with(
 ) -> Result<Vec<u8>, Error> {
     let ciphertext = cipher
         .encrypt(
-            GenericArray::from_slice(nonce),
+            gcm_nonce(nonce),
             Payload {
                 msg: plaintext,
                 aad,
@@ -947,7 +951,7 @@ fn open_with(cipher: &Aes256Gcm, aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>, E
     }
     cipher
         .decrypt(
-            GenericArray::from_slice(&sealed[..12]),
+            gcm_nonce(&sealed[..12]),
             Payload {
                 msg: &sealed[12..],
                 aad,

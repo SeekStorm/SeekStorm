@@ -4,6 +4,7 @@
 //! over the ML-KEM-768 shared secret concatenated with the X25519 shared secret.
 //! Announcements are signed with both ML-DSA-65 and Ed25519.
 
+use aes_gcm::aead::consts::U12;
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use ed25519_dalek::{
@@ -20,10 +21,11 @@ use ml_kem::ml_kem_768::Ciphertext as MlKemCiphertext;
 use ml_kem::{
     Decapsulate, DecapsulationKey, Encapsulate, EncapsulationKey, Kem, KeySizeUser, MlKem768,
 };
-use rand::rngs::OsRng;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use sha2::Sha384;
-use sha3::Shake256;
-use sha3::digest::{ExtendableOutput, Update, XofReader};
+use shake::Shake256;
+use shake::{ExtendableOutput, Update, XofReader};
 use x25519_dalek::{EphemeralSecret, PublicKey};
 
 use crate::error::NetError;
@@ -66,7 +68,7 @@ pub struct EdIdentity {
 impl EdIdentity {
     pub fn generate() -> Self {
         Self {
-            key: SigningKey::generate(&mut OsRng),
+            key: SigningKey::generate(&mut UnwrapErr(SysRng)),
         }
     }
 
@@ -96,7 +98,7 @@ pub struct X25519Ephemeral {
 
 impl X25519Ephemeral {
     pub fn generate() -> Self {
-        let secret = EphemeralSecret::random_from_rng(OsRng);
+        let secret = EphemeralSecret::random_from_rng(&mut UnwrapErr(SysRng));
         let public = *PublicKey::from(&secret).as_bytes();
         Self { secret, public }
     }
@@ -197,7 +199,7 @@ impl FrameCipher {
     ) -> Result<Vec<u8>, NetError> {
         self.cipher
             .encrypt(
-                Nonce::from_slice(nonce),
+                gcm_nonce(nonce),
                 Payload {
                     msg: plaintext,
                     aad,
@@ -215,7 +217,7 @@ impl FrameCipher {
     ) -> Result<Vec<u8>, NetError> {
         self.cipher
             .decrypt(
-                Nonce::from_slice(nonce),
+                gcm_nonce(nonce),
                 Payload {
                     msg: ciphertext,
                     aad,
@@ -241,6 +243,10 @@ pub fn aes_open(
     aad: &[u8],
 ) -> Result<Vec<u8>, NetError> {
     FrameCipher::new(key).open(nonce, ciphertext, aad)
+}
+
+fn gcm_nonce(bytes: &[u8; 12]) -> &Nonce<U12> {
+    <&Nonce<U12>>::try_from(bytes.as_slice()).expect("12-byte nonce")
 }
 
 pub fn frame_nonce(counter: u64) -> [u8; 12] {
