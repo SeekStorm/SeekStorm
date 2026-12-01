@@ -95,6 +95,19 @@ pub(crate) fn status(
         .unwrap()
 }
 
+/// Bare indexed-document count. `delete_document_by_docid` and `update_document`
+/// parse the body as `usize`, the same way commit returns its count.
+fn indexed_count_response(
+    result: Result<u64, String>,
+) -> Result<Response<BoxBody<Bytes, Infallible>>, Infallible> {
+    match result {
+        Ok(count) => Ok(Response::new(BoxBody::new(Full::new(
+            count.to_string().into(),
+        )))),
+        Err(error) => HttpServerError::BadRequest(error).into(),
+    }
+}
+
 fn with_cors_headers(
     mut response: Response<BoxBody<Bytes, Infallible>>,
 ) -> Response<BoxBody<Bytes, Infallible>> {
@@ -1049,10 +1062,7 @@ pub(crate) async fn http_request_handler(
                 update_documents_api(&index_arc_clone, id_document_object_vec).await
             };
 
-            let status_object_json = serde_json::to_vec(&status_object).unwrap();
-            Ok(Response::new(BoxBody::new(Full::new(
-                status_object_json.into(),
-            ))))
+            indexed_count_response(status_object)
         }
 
         ("api", "v1", "index", _, "file", _, &Method::GET) => {
@@ -1190,10 +1200,7 @@ pub(crate) async fn http_request_handler(
                 Ok(document_id) => {
                     let status_object =
                         delete_document_by_parameter_api(&index_arc_clone, document_id).await;
-                    let status_object_json = serde_json::to_vec(&status_object).unwrap();
-                    Ok(Response::new(BoxBody::new(Full::new(
-                        status_object_json.into(),
-                    ))))
+                    indexed_count_response(status_object)
                 }
 
                 Err(_) => {
