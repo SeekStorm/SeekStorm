@@ -6,6 +6,7 @@ members = [
     "seekstorm_mcp_server",
     "seekstorm_client",
     "seekstorm_swarm",
+    "seekstorm_durable",
 ]
 
 [workspace.lints.rust]
