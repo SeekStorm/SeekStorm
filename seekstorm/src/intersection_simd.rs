@@ -253,6 +253,33 @@ pub(crate) struct IntersectionVector16<'bytes, 'unique, 'excluded, 'other, 'resu
     pub(crate) all_terms_frequent: bool,
 }
 
+// Records docids emitted by intersection_vector16 while a test oracle is armed.
+// Absent from non-test builds. When the slot is None, the call is a no-op.
+#[cfg(test)]
+thread_local! {
+    static INTERSECTION_HITS: std::cell::RefCell<Option<Vec<u16>>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+fn note_hit(docid: u16) {
+    INTERSECTION_HITS.with(|slot| {
+        if let Some(hits) = slot.borrow_mut().as_mut() {
+            hits.push(docid);
+        }
+    });
+}
+
+#[cfg(test)]
+fn begin_intersection_capture() {
+    INTERSECTION_HITS.with(|slot| *slot.borrow_mut() = Some(Vec::new()));
+}
+
+#[cfg(test)]
+fn end_intersection_capture() -> Vec<u16> {
+    INTERSECTION_HITS.with(|slot| slot.borrow_mut().take().unwrap_or_default())
+}
+
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn intersection_vector16(args: IntersectionVector16<'_, '_, '_, '_, '_>) {
     let IntersectionVector16 {
@@ -311,6 +338,8 @@ pub(crate) fn intersection_vector16(args: IntersectionVector16<'_, '_, '_, '_, '
                         query_list[1].p_docid = i_b + bit_pos2;
                         bit_pos2 += 1
                     }
+                    #[cfg(test)]
+                    note_hit(*item);
                     add_result_multiterm_multifield(
                         shard,
                         (block_id << 16) | *item as usize,
@@ -377,6 +406,8 @@ pub(crate) fn intersection_vector16(args: IntersectionVector16<'_, '_, '_, '_, '
                             query_list[1].p_docid = i_b + bit_pos2;
                             bit_pos2 += 1
                         }
+                        #[cfg(test)]
+                        note_hit(*item);
                         add_result_multiterm_multifield(
                             shard,
                             (block_id << 16) | *item as usize,
@@ -429,6 +460,8 @@ pub(crate) fn intersection_vector16(args: IntersectionVector16<'_, '_, '_, '_, '
                 std::cmp::Ordering::Equal => {
                     query_list[0].p_docid = i_a;
                     query_list[1].p_docid = i_b;
+                    #[cfg(test)]
+                    note_hit(a);
                     add_result_multiterm_multifield(
                         shard,
                         (block_id << 16) | a as usize,
@@ -500,6 +533,8 @@ pub(crate) fn intersection_vector16(args: IntersectionVector16<'_, '_, '_, '_, '
                 }
                 query_list[0].p_docid = i_a;
                 query_list[1].p_docid = i_b + i;
+                #[cfg(test)]
+                note_hit(read_u16(a, i_a * 2));
                 add_result_multiterm_multifield(
                     index,
                     (block_id << 16) | read_u16(a, i_a * 2) as usize,
@@ -533,6 +568,8 @@ pub(crate) fn intersection_vector16(args: IntersectionVector16<'_, '_, '_, '_, '
                 std::cmp::Ordering::Equal => {
                     query_list[0].p_docid = i_a;
                     query_list[1].p_docid = i_b;
+                    #[cfg(test)]
+                    note_hit(a);
                     add_result_multiterm_multifield(
                         index,
                         (block_id << 16) | a as usize,
@@ -594,6 +631,8 @@ pub(crate) fn intersection_vector16(args: IntersectionVector16<'_, '_, '_, '_, '
             std::cmp::Ordering::Equal => {
                 query_list[0].p_docid = i_a;
                 query_list[1].p_docid = i_b;
+                #[cfg(test)]
+                note_hit(a);
                 add_result_multiterm_multifield(
                     index,
                     (block_id << 16) | a as usize,
@@ -615,5 +654,167 @@ pub(crate) fn intersection_vector16(args: IntersectionVector16<'_, '_, '_, '_, '
                 i_b += 1;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        IntersectionVector16, begin_intersection_capture, end_intersection_capture,
+        intersection_vector16,
+    };
+    use crate::index::{
+        Close, IndexConfig, NonUniquePostingListObjectQuery, PostingListObjectQuery, SchemaField,
+        create_index,
+    };
+    use crate::min_heap::MinHeap;
+    use crate::search::{FilterSparse, ResultSortIndex, ResultType, SearchResultObject};
+    use ahash::AHashSet;
+    use std::path::PathBuf;
+    use std::{fs, path::Path};
+
+    fn pack(ids: &[u16]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(ids.len() * 2);
+        for id in ids {
+            bytes.extend_from_slice(&id.to_le_bytes());
+        }
+        bytes
+    }
+
+    fn scalar_intersect(a: &[u16], b: &[u16]) -> Vec<u16> {
+        let mut i = 0;
+        let mut j = 0;
+        let mut out = Vec::new();
+        while i < a.len() && j < b.len() {
+            match a[i].cmp(&b[j]) {
+                std::cmp::Ordering::Less => i += 1,
+                std::cmp::Ordering::Greater => j += 1,
+                std::cmp::Ordering::Equal => {
+                    out.push(a[i]);
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        out
+    }
+
+    fn bitmap_intersect(a: &[u16], b: &[u16]) -> Vec<u16> {
+        let mut bits = [0u64; 1024];
+        for &id in a {
+            let index = id as usize;
+            bits[index / 64] |= 1u64 << (index % 64);
+        }
+        b.iter()
+            .copied()
+            .filter(|id| {
+                let index = *id as usize;
+                bits[index / 64] & (1u64 << (index % 64)) != 0
+            })
+            .collect()
+    }
+
+    fn emit(
+        shard: &crate::index::Shard,
+        search_result: &mut SearchResultObject,
+        a: &[u16],
+        b: &[u16],
+    ) -> (Vec<u16>, i32) {
+        let bytes_a = pack(a);
+        let bytes_b = pack(b);
+        let mut result_count = 0i32;
+        let mut query_list = [
+            PostingListObjectQuery::default(),
+            PostingListObjectQuery::default(),
+        ];
+        let mut non_unique: Vec<NonUniquePostingListObjectQuery> = Vec::new();
+        let mut not_list: Vec<PostingListObjectQuery> = Vec::new();
+        let field_filter = AHashSet::new();
+        let facet_filter: Vec<FilterSparse> = Vec::new();
+        begin_intersection_capture();
+        intersection_vector16(IntersectionVector16 {
+            a: &bytes_a,
+            s_a: a.len(),
+            b: &bytes_b,
+            s_b: b.len(),
+            result_count: &mut result_count,
+            block_id: 0,
+            shard,
+            search_result,
+            top_k: 10,
+            result_type: &ResultType::Count,
+            field_filter_set: &field_filter,
+            facet_filter: &facet_filter,
+            non_unique_query_list: &mut non_unique,
+            query_list: &mut query_list,
+            not_query_list: &mut not_list,
+            phrase_query: false,
+            all_terms_frequent: false,
+        });
+        (end_intersection_capture(), result_count)
+    }
+
+    /// `intersection_vector16` docids match a scalar merge and a bitmap intersection.
+    #[tokio::test]
+    async fn intersection_vector16_matches_scalar_oracle() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/index_simd_intersection");
+        let _ = fs::remove_dir_all(&path);
+        let schema = serde_json::from_str::<Vec<SchemaField>>(
+            r#"[{"field":"body","field_type":"Text","store":true,"index_lexical":true}]"#,
+        )
+        .unwrap();
+        let index_arc = create_index(
+            Path::new(&path),
+            IndexConfig {
+                name: "simd_oracle".into(),
+                ..Default::default()
+            },
+            &schema,
+            &[],
+        )
+        .mute(true)
+        .force_shard_number(1)
+        .await
+        .unwrap();
+
+        let cases: Vec<(Vec<u16>, Vec<u16>)> = vec![
+            (vec![], vec![]),
+            (vec![], (1..12).collect()),
+            ((1..12).collect(), vec![]),
+            ((10..26).collect(), (100..120).collect()),
+            ((0..16).collect(), (100..116).collect()),
+            ((0..8).collect(), (8..16).collect()),
+            ((0..20).collect(), (10..30).collect()),
+            ((0..16).collect(), (0..16).collect()),
+            (vec![42], vec![42]),
+            ((0..12).collect(), (8..20).collect()),
+            ((1..10).collect(), (1..10).collect()),
+            (
+                vec![0, 2, 4, 6, 8, 10, 12, 14, 16],
+                vec![1, 2, 4, 9, 16, 20],
+            ),
+        ];
+
+        {
+            let index = index_arc.read().await;
+            let shard = index.shard_vec[0].read().await;
+            let sorts: Vec<ResultSortIndex> = Vec::new();
+            let mut search_result = SearchResultObject {
+                topk_candidates: MinHeap::new(4, &shard, false, &sorts),
+                query_facets: Vec::new(),
+                skip_facet_count: true,
+            };
+
+            for (a, b) in &cases {
+                let scalar = scalar_intersect(a, b);
+                assert_eq!(bitmap_intersect(a, b), scalar);
+                let (hits, count) = emit(&shard, &mut search_result, a, b);
+                assert_eq!(count as usize, hits.len(), "a={a:?} b={b:?}");
+                assert_eq!(hits, scalar, "a={a:?} b={b:?} hits={hits:?}");
+            }
+        }
+
+        index_arc.close().await;
+        let _ = fs::remove_dir_all(&path);
     }
 }
