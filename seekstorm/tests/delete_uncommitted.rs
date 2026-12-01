@@ -65,11 +65,12 @@ async fn delete_uncommitted_survives_commit() {
     let index = fresh("tests/index_delete_uncommitted/").await;
     index
         .index_documents(vec![doc("hello world"), doc("foo bar")])
-        .await;
-    index.delete_documents(vec![0]).await;
+        .await
+        .unwrap();
+    index.delete_documents(vec![0]).await.unwrap();
     // Must not underflow/panic while the async index task is still running.
     let _ = index.read().await.current_doc_count().await;
-    index.commit().await;
+    index.commit().await.unwrap();
     assert_eq!(count(&index, "hello", false).await, 0);
     assert_eq!(index.read().await.current_doc_count().await, 1);
     index.close().await;
@@ -81,10 +82,11 @@ async fn delete_committed_control() {
     let index = fresh("tests/index_delete_committed/").await;
     index
         .index_documents(vec![doc("hello world"), doc("foo bar")])
-        .await;
-    index.commit().await;
-    index.delete_documents(vec![0]).await;
-    index.commit().await;
+        .await
+        .unwrap();
+    index.commit().await.unwrap();
+    index.delete_documents(vec![0]).await.unwrap();
+    index.commit().await.unwrap();
     assert_eq!(count(&index, "hello", false).await, 0);
     assert_eq!(index.read().await.current_doc_count().await, 1);
     index.close().await;
@@ -96,13 +98,14 @@ async fn delete_out_of_range_ignored() {
     let index = fresh("tests/index_delete_range/").await;
     index
         .index_documents(vec![doc("hello world"), doc("foo bar")])
-        .await;
-    index.commit().await;
-    index.delete_documents(Vec::new()).await;
-    index.delete_documents(vec![u64::MAX]).await;
-    index.delete_documents(vec![999_999]).await;
-    index.delete_documents(vec![0, 0, 0]).await;
-    index.commit().await;
+        .await
+        .unwrap();
+    index.commit().await.unwrap();
+    index.delete_documents(Vec::new()).await.unwrap();
+    index.delete_documents(vec![u64::MAX]).await.unwrap();
+    index.delete_documents(vec![999_999]).await.unwrap();
+    index.delete_documents(vec![0, 0, 0]).await.unwrap();
+    index.commit().await.unwrap();
     assert_eq!(count(&index, "hello", false).await, 0);
     assert_eq!(index.read().await.current_doc_count().await, 1);
     index.close().await;
@@ -115,14 +118,16 @@ async fn delete_reused_docid_after_clear() {
     let index = fresh("tests/index_delete_clear/").await;
     index
         .index_documents(vec![doc("hello world"), doc("foo bar")])
-        .await;
-    index.commit().await;
-    index.write().await.clear_index().await;
+        .await
+        .unwrap();
+    index.commit().await.unwrap();
+    index.write().await.clear_index().await.unwrap();
     index
         .index_documents(vec![doc("alphaone"), doc("betaone")])
-        .await;
-    index.delete_documents(vec![0]).await;
-    index.commit().await;
+        .await
+        .unwrap();
+    index.delete_documents(vec![0]).await.unwrap();
+    index.commit().await.unwrap();
     assert_eq!(count(&index, "alphaone", false).await, 0);
     assert_eq!(count(&index, "betaone", false).await, 1);
     index.close().await;

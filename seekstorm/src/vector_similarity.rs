@@ -2099,8 +2099,7 @@ pub(crate) unsafe fn normalize_f32_neon(data: &mut [f32]) {
             return;
         }
 
-        let chunks = data.chunks_exact(4);
-        let rem = chunks.remainder();
+        let (chunks, rem) = data.as_chunks::<4>();
         let mut sum_vec = vdupq_n_f32(0.0);
         for chunk in chunks {
             let v = vld1q_f32(chunk.as_ptr());
@@ -2113,7 +2112,7 @@ pub(crate) unsafe fn normalize_f32_neon(data: &mut [f32]) {
 
         let inv_norm = 1.0 / sum_sq.sqrt();
         let inv_norm_vec = vdupq_n_f32(inv_norm);
-        let chunks_mut = data.chunks_exact_mut(4);
+        let (chunks_mut, _) = data.as_chunks_mut::<4>();
         for chunk in chunks_mut {
             let v = vld1q_f32(chunk.as_ptr());
             let res = vmulq_f32(v, inv_norm_vec);
@@ -2740,8 +2739,7 @@ impl TurboQuant {
     #[inline(always)]
     unsafe fn calculate_scale_neon(&self, rotated: &[f32]) -> f32 {
         unsafe {
-            let chunks = rotated.chunks_exact(4);
-            let rem = chunks.remainder();
+            let (chunks, rem) = rotated.as_chunks::<4>();
             let mut sum_vec = vdupq_n_f32(0.0);
             for chunk in chunks {
                 let v = vld1q_f32(chunk.as_ptr());

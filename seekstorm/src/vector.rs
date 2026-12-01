@@ -2,8 +2,8 @@ use crate::add_result::{facet_count, is_facet_filter};
 use crate::index::IndexArc;
 use crate::min_heap::MinHeap;
 use crate::search::{
-    FacetFilter, QueryFacet, ResultSortIndex, ResultType, SearchResultObject, get_query_facets,
-    set_facet_filter_sparse, set_query_facets,
+    FacetFilter, QueryFacet, ResultSortIndex, ResultType, SearchResultObject, answers_uncommitted,
+    get_query_facets, set_facet_filter_sparse, set_query_facets,
 };
 use crate::vector_similarity::VectorSimilarity;
 use crate::{
@@ -125,9 +125,10 @@ pub fn embedding_from_bytes_be(
     match (vector_type, is_system_le) {
         (Precision::F32, true) => {
             if bytes.len() == dimensions * 4 {
-                let chunks = bytes.chunks_exact(4);
+                let (chunks, _) = bytes.as_chunks::<4>();
                 let vector = chunks
-                    .map(|chunk| f32::from_be_bytes(chunk.try_into().unwrap()))
+                    .iter()
+                    .map(|chunk| f32::from_be_bytes(*chunk))
                     .collect();
                 Some(Embedding::F32(vector))
             } else {
@@ -1233,6 +1234,10 @@ impl SearchVectorShard for ShardArc {
         facet_filter: Vec<FacetFilter>,
     ) -> SearchResult {
         let mut result_object: SearchResult = Default::default();
+        let include_uncommitted = {
+            let shard_ref = self.read().await;
+            include_uncommitted && answers_uncommitted(&shard_ref)
+        };
 
         if include_uncommitted && !self.read().await.chunks_string.is_empty() {
             self.write().await.embed_vector_shard().await;

@@ -103,8 +103,8 @@ async fn setup() -> (IndexArc, HashSet<u64>, HashSet<u64>) {
             serde_json::from_str(&format!(r#"{{"title":"{t}"}}"#)).unwrap()
         })
         .collect();
-    index.index_documents(docs).await;
-    index.commit().await;
+    index.index_documents(docs).await.unwrap();
+    index.commit().await.unwrap();
 
     let vx: Vec<u64> = set_x.iter().copied().collect();
     let overlap: Vec<u64> = set_x.intersection(&set_y).copied().collect();
@@ -116,8 +116,11 @@ async fn setup() -> (IndexArc, HashSet<u64>, HashSet<u64>) {
     for i in 0..50.min(overlap.len()) {
         del.insert(overlap[i]);
     }
-    index.delete_documents(del.iter().copied().collect()).await;
-    index.commit().await;
+    index
+        .delete_documents(del.iter().copied().collect())
+        .await
+        .unwrap();
+    index.commit().await.unwrap();
     (index, set_x, set_y)
 }
 
