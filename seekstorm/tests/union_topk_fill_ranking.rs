@@ -137,8 +137,8 @@ async fn scan32_topk_matches_global_ranking() {
             docs.push(doc(&format!("{w} lo{i}")));
         }
     }
-    index.index_documents(docs).await;
-    index.commit().await;
+    index.index_documents(docs).await.unwrap();
+    index.commit().await.unwrap();
 
     let query = words.join(" ");
     let total = search(&index, &query, 0, 1, ResultType::Count).await;
@@ -169,8 +169,8 @@ async fn scan32_sparse_uniform_fills_heap() {
         }
     }
     let docs: Vec<Document> = titles.iter().map(|t| doc(t)).collect();
-    index.index_documents(docs).await;
-    index.commit().await;
+    index.index_documents(docs).await.unwrap();
+    index.commit().await.unwrap();
 
     let query = (1..=20)
         .map(|i| format!("spar{i:02}"))
@@ -205,8 +205,8 @@ async fn scan32_distinct_scores_exact_selection() {
         let pad = "pad ".repeat(i % 13);
         docs.push(doc(&format!("{} {pad}rare{i} finite{i}", words.join(" "))));
     }
-    index.index_documents(docs).await;
-    index.commit().await;
+    index.index_documents(docs).await.unwrap();
+    index.commit().await.unwrap();
 
     let query = words.join(" ");
     let oracle = search(&index, &query, 0, 400, ResultType::Topk).await;
@@ -254,8 +254,8 @@ async fn scan32_topkcount_and_topk_agree() {
         let title = words.iter().cloned().collect::<Vec<_>>().join(" ") + &format!(" g{i}");
         docs.push(doc(&title));
     }
-    index.index_documents(docs).await;
-    index.commit().await;
+    index.index_documents(docs).await.unwrap();
+    index.commit().await.unwrap();
 
     let query = words.join(" ");
     let oracle = search(&index, &query, 0, 160, ResultType::Topk).await;
@@ -292,8 +292,8 @@ async fn scan32_pagination_is_consistent() {
         let title = format!("{} doc{i}", words.join(" "));
         docs.push(doc(&title));
     }
-    index.index_documents(docs).await;
-    index.commit().await;
+    index.index_documents(docs).await.unwrap();
+    index.commit().await.unwrap();
 
     let query = words.join(" ");
     let full = search(&index, &query, 0, 250, ResultType::Topk).await;

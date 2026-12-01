@@ -6,7 +6,7 @@ use crate::{
         AccessType, CompressionType, NonUniquePostingListObjectQuery, PostingListObjectQuery,
         SORT_FLAG, SPEEDUP_FLAG, Shard,
     },
-    intersection_simd::intersection_vector16,
+    intersection_simd::{IntersectionVector16, intersection_vector16},
     search::{FilterSparse, ResultType, SearchResultObject},
     utils::{read_u16, read_u64},
 };
@@ -291,11 +291,11 @@ pub(crate) async fn intersection_docid(
                 if query_list.len() == 2
                     && cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
                 {
-                    intersection_vector16(
-                        &query_list[t1].byte_array[query_list[t1].compressed_doc_id_range..],
-                        query_list[0].p_docid_count,
-                        &query_list[t2].byte_array[query_list[t2].compressed_doc_id_range..],
-                        query_list[1].p_docid_count,
+                    intersection_vector16(IntersectionVector16 {
+                        a: &query_list[t1].byte_array[query_list[t1].compressed_doc_id_range..],
+                        s_a: query_list[0].p_docid_count,
+                        b: &query_list[t2].byte_array[query_list[t2].compressed_doc_id_range..],
+                        s_b: query_list[1].p_docid_count,
                         result_count,
                         block_id,
                         shard,
@@ -309,7 +309,7 @@ pub(crate) async fn intersection_docid(
                         not_query_list,
                         phrase_query,
                         all_terms_frequent,
-                    );
+                    });
 
                     break 'exit;
                 }

@@ -80,8 +80,8 @@ async fn union_count_cross_block_consistent() {
         docs.push(doc(&format!("gamma item{i}")));
     }
 
-    index.index_documents(docs).await;
-    index.commit().await;
+    index.index_documents(docs).await.unwrap();
+    index.commit().await.unwrap();
 
     // 60k alpha + 5k beta + 5k gamma = 70_000; padding must not match.
     let mut prev_count = 0;
@@ -125,8 +125,8 @@ async fn union_count_two_terms_stable() {
         docs.push(doc(&format!("beta uniq{i}")));
     }
 
-    index.index_documents(docs).await;
-    index.commit().await;
+    index.index_documents(docs).await.unwrap();
+    index.commit().await.unwrap();
 
     let count = search(&index, "alpha beta", ResultType::Count).await;
     let topk_count = search(&index, "alpha beta", ResultType::TopkCount).await;

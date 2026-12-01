@@ -1,0 +1,16 @@
+[package]
+name = "seekstorm_durable"
+version = "0.1.0"
+license = "Apache-2.0"
+edition = "2024"
+description = "Immutable object store and key-value backend for SeekStorm swarm generations"
+publish = false
+
+[dependencies]
+memmap2 = "0.9.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+
+[lints]
+workspace = true

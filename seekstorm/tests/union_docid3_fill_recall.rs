@@ -118,8 +118,8 @@ async fn docid3_disjoint_terms_fill_heap() {
             docs.push(doc(&format!("{w} uniq{} {pad}x", i)));
         }
     }
-    index.index_documents(docs).await;
-    index.commit().await;
+    index.index_documents(docs).await.unwrap();
+    index.commit().await.unwrap();
 
     let total: usize = dfs.iter().sum();
     assert_eq!(total, 181);
@@ -167,8 +167,8 @@ async fn docid3_overlap_control() {
             .collect();
         docs.push(doc(&format!("{} uniq{i}", keep.join(" "))));
     }
-    index.index_documents(docs).await;
-    index.commit().await;
+    index.index_documents(docs).await.unwrap();
+    index.commit().await.unwrap();
 
     // Overlapping terms never approach the recursion cap, so the fast WAND
     // path must behave exactly as before the fix: heap full, no duplicate
@@ -213,8 +213,8 @@ async fn docid3_topkcount_total_consistent() {
             docs.push(doc(&format!("{w} only{}{}", w, i)));
         }
     }
-    index.index_documents(docs).await;
-    index.commit().await;
+    index.index_documents(docs).await.unwrap();
+    index.commit().await.unwrap();
 
     let query = words.join(" ");
     let count = search(&index, &query, 1, ResultType::Count).await;

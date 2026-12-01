@@ -29,10 +29,13 @@ async fn repro_range_facet_empty_ranges_no_panic() {
     {"title":"hello there","age":30}]"#;
     let documents_vec: Vec<Document> = serde_json::from_str(documents_json).unwrap();
     for document in documents_vec {
-        index_arc.index_document(document, FileType::None).await;
+        index_arc
+            .index_document(document, FileType::None)
+            .await
+            .unwrap();
     }
     // commit() drains in-flight index tasks via the shard semaphore.
-    index_arc.commit().await;
+    index_arc.commit().await.unwrap();
 
     // Sanity without facets: both docs match.
     let rlo = index_arc

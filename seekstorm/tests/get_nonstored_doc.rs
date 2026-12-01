@@ -38,8 +38,8 @@ async fn fresh(dir: &str, access_type: AccessType) -> IndexArc {
 
 async fn index_one(index: &IndexArc, json: &str) {
     let doc: Document = serde_json::from_str(json).unwrap();
-    index.index_documents(vec![doc]).await;
-    index.commit().await;
+    index.index_documents(vec![doc]).await.unwrap();
+    index.commit().await.unwrap();
 }
 
 async fn get0(index: &IndexArc) -> Result<Document, String> {

@@ -24,8 +24,9 @@ path = "src/main.rs"
 
 [dependencies]
 # This forces the library to compile WITH gxhash when building the server binary
-seekstorm = { version = "5.3.0", path = "../seekstorm" , features = ["gxhash"], default-features = false} 
-ahash ={ version = "0.8.14", features = ["serde"]}
+seekstorm = { version = "5.3.0", path = "../seekstorm" , features = ["gxhash"], default-features = false}
+seekstorm_swarm_net = { path = "../seekstorm_swarm_net" }
+ahash ={ version = "0.8.15", features = ["serde"]}
 base64 = "0.23.1"
 jiff = "1.0.3"
 colored = "3.1.1"
@@ -42,7 +43,7 @@ rand = { version = "0.10.4", features = ["chacha"] }
 rkyv = "0.8.18"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
-sha2 = "0.11.2"
+sha2 = "0.11.3"
 tabled = { version = "0.22.0", features = ["ansi"] }
 tokio = { version = "1.54.1", features = ["full"] }
 url = "2.5.9"

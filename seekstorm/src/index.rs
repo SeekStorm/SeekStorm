@@ -1,5 +1,7 @@
 use add_result::decode_positions_commit;
 use ahash::{AHashMap, AHashSet};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use futures::future;
 use indexmap::IndexMap;
 use itertools::Itertools;
@@ -18,7 +20,7 @@ use std::{
     fmt::{self},
     fs::{self, File},
     io::{BufRead, BufReader, Read, Seek, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock},
     thread::available_parallelism,
     time::Instant,
@@ -37,6 +39,7 @@ use crate::{
     commit::Commit,
     geo_search::encode_morton_2_d,
     highlighter::Highlight,
+    oplog::{self, IndexRole, LoggedFile, Replication},
     search::{
         self, Point, QueryFacet, QueryRewriting, Ranges, ResultType, SearchLexicalShard,
         SearchRequest, SearchResult,
@@ -1828,6 +1831,8 @@ pub(crate) struct Shard {
     pub(crate) min_vector_value: f32,
     pub(crate) max_vector_value: f32,
     pub(crate) turbo_quant: TurboQuant,
+    /// Oplog and role. Disabled unless the index is opened or created with a swarm role.
+    pub(crate) replication: Arc<Replication>,
 }
 
 /// The root object of the index. It contains all levels and all segments of the index.
@@ -1906,6 +1911,8 @@ pub struct Index {
     pub(crate) is_lexical_indexing: bool,
     pub(crate) chunk_size: usize,
     pub(crate) turbo_quant: TurboQuant,
+    /// Oplog and role shared with every shard. Disabled for a normal open.
+    pub(crate) replication: Arc<Replication>,
 }
 
 ///SynonymItem is a vector of tuples: (synonym term, (64-bit synonym term hash, 64-bit synonym term hash))
@@ -2020,6 +2027,7 @@ pub struct CreateIndexBuilder<'a> {
     synonyms: &'a [Synonym],
     mute: bool,
     force_shard_number: Option<usize>,
+    role: IndexRole,
 }
 
 /// Create index in RAM.
@@ -2041,6 +2049,7 @@ pub fn create_index<'a>(
         synonyms,
         mute: false,
         force_shard_number: None,
+        role: IndexRole::Standalone,
     }
 }
 
@@ -2059,6 +2068,13 @@ impl<'a> CreateIndexBuilder<'a> {
         self.force_shard_number = Some(force_shard_number);
         self
     }
+
+    /// Active writes a per-shard oplog. Backup replays it and rejects writes.
+    /// Standalone, the default, does not create an oplog.
+    pub fn role(mut self, role: IndexRole) -> Self {
+        self.role = role;
+        self
+    }
 }
 
 impl<'a> IntoFuture for CreateIndexBuilder<'a> {
@@ -2074,6 +2090,7 @@ impl<'a> IntoFuture for CreateIndexBuilder<'a> {
                 self.synonyms,
                 self.mute,
                 self.force_shard_number,
+                self.role,
             )
             .await
         })
@@ -2087,6 +2104,7 @@ async fn create_index_inner(
     synonyms: &[Synonym],
     mute: bool,
     force_shard_number: Option<usize>,
+    role: IndexRole,
 ) -> Result<IndexArc, String> {
     create_index_root(
         index_path,
@@ -2096,6 +2114,7 @@ async fn create_index_inner(
         synonyms,
         mute,
         force_shard_number,
+        role,
     )
     .await
 }
@@ -2109,6 +2128,7 @@ pub(crate) async fn create_index_root(
     synonyms: &[Synonym],
     mute: bool,
     force_shard_number: Option<usize>,
+    role: IndexRole,
 ) -> Result<IndexArc, String> {
     let mut index_config = index_config;
     index_config.segment_number_bits = index_config.segment_number_bits.clamp(8, 12);
@@ -2448,6 +2468,19 @@ pub(crate) async fn create_index_root(
                 vector_dimensions
             };
 
+            let replication = if role == IndexRole::Standalone {
+                Replication::disabled()
+            } else {
+                let replication = Replication::open(role, shard_number, index_path.to_path_buf());
+                if serialize_schema && role == IndexRole::Active {
+                    oplog::ensure_logs(index_path, shard_number)?;
+                }
+                if !serialize_schema {
+                    oplog::restore_state(&replication)?;
+                }
+                replication
+            };
+
             let mut shard_vec: Vec<Arc<RwLock<Shard>>> = Vec::new();
             if serialize_schema {
                 let mut result_object_list = Vec::new();
@@ -2457,6 +2490,7 @@ pub(crate) async fn create_index_root(
                     let index_config_clone = index_config.clone();
                     let schema_clone = schema.clone();
                     let turbo_quant_clone = turbo_quant.clone();
+                    let replication_shard = replication.clone();
                     result_object_list.push(tokio::spawn(async move {
                         let shard_path = index_path_clone2.join("shards").join(i.to_string());
                         let mut index_config_meta = index_config_clone.clone();
@@ -2472,6 +2506,7 @@ pub(crate) async fn create_index_root(
                             longest_field_id_option,
                         )
                         .unwrap();
+                        shard.replication = replication_shard;
                         shard.shard_number = shard_number;
                         shard.vector_dimensions = vector_dimensions;
                         shard.vector_dimensions_original = vector_dimensions_original;
@@ -2568,6 +2603,7 @@ pub(crate) async fn create_index_root(
                 is_lexical_indexing,
                 chunk_size,
                 turbo_quant,
+                replication,
             };
 
             let file_len = index.index_file.metadata().unwrap().len();
@@ -3065,6 +3101,7 @@ pub(crate) fn create_shard(
                 min_vector_value: f32::MAX,
                 max_vector_value: f32::MIN,
                 turbo_quant: TurboQuant::new(0, 1234),
+                replication: Replication::disabled(),
             };
 
             let file_len = index.index_file.metadata().unwrap().len();
@@ -4082,9 +4119,56 @@ pub(crate) async fn open_shard(
 }
 
 /// Loads the index from disk into RAM or MMAP.
-/// * `index_path` - index path.  
-/// * `mute` - prevent emitting status messages (e.g. when using pipes for data interprocess communication).  
-pub async fn open_index(index_path: &Path) -> Result<IndexArc, String> {
+///
+/// Await the builder directly: `open_index(path).await`.
+/// [`OpenIndexBuilder::role`] selects active or backup. The default role is
+/// [`IndexRole::Standalone`], which does not create an oplog.
+///
+/// * `index_path` - index path.
+pub fn open_index(index_path: &Path) -> OpenIndexBuilder<'_> {
+    OpenIndexBuilder {
+        index_path,
+        role: IndexRole::Standalone,
+        hooks: None,
+    }
+}
+
+/// Builder for [`open_index`].
+pub struct OpenIndexBuilder<'a> {
+    index_path: &'a Path,
+    role: IndexRole,
+    hooks: Option<oplog::OplogHooks>,
+}
+
+impl<'a> OpenIndexBuilder<'a> {
+    /// Active writes a per-shard oplog. Backup replays it and rejects writes.
+    /// Standalone, the default, does not create an oplog.
+    pub fn role(mut self, role: IndexRole) -> Self {
+        self.role = role;
+        self
+    }
+
+    /// Install HMAC hooks before a backup replays. Standalone never calls them.
+    pub fn hooks(mut self, hooks: oplog::OplogHooks) -> Self {
+        self.hooks = Some(hooks);
+        self
+    }
+}
+
+impl<'a> IntoFuture for OpenIndexBuilder<'a> {
+    type Output = Result<IndexArc, String>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send + 'a>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move { open_index_inner(self.index_path, self.role, self.hooks).await })
+    }
+}
+
+async fn open_index_inner(
+    index_path: &Path,
+    role: IndexRole,
+    hooks: Option<oplog::OplogHooks>,
+) -> Result<IndexArc, String> {
     let start_time = Instant::now();
 
     match File::open(Path::new(index_path).join(INDEX_CONFIG_FILENAME)) {
@@ -4122,6 +4206,7 @@ pub async fn open_index(index_path: &Path) -> Result<IndexArc, String> {
                         &synonyms,
                         false,
                         Some(shard_number),
+                        role,
                     )
                     .await
                     {
@@ -4189,6 +4274,8 @@ pub async fn open_index(index_path: &Path) -> Result<IndexArc, String> {
                             for shard_handle in shard_handle_vec {
                                 let shard_arc = shard_handle.await.unwrap();
                                 shard_arc.write().await.index_option = Some(index_arc.clone());
+                                shard_arc.write().await.replication =
+                                    index_arc.read().await.replication.clone();
 
                                 shard_arc.write().await.quantization =
                                     index_arc.read().await.quantization;
@@ -4243,6 +4330,14 @@ pub async fn open_index(index_path: &Path) -> Result<IndexArc, String> {
                             index_arc.write().await.shard_number = shard_vec.len();
 
                             index_arc.write().await.shard_vec = shard_vec;
+
+                            if let Some(hooks) = hooks {
+                                index_arc.read().await.set_oplog_hooks(hooks);
+                            }
+
+                            if role != IndexRole::Standalone {
+                                apply_oplog_inner(&index_arc).await?;
+                            }
 
                             let _elapsed_time = start_time.elapsed().as_nanos();
 
@@ -4826,6 +4921,36 @@ impl Shard {
 }
 
 impl Index {
+    /// Role selected when this index was created or opened.
+    pub fn role(&self) -> IndexRole {
+        self.replication.index_role()
+    }
+
+    /// Install opaque HMAC and commit-signature hooks. A standalone index never calls them.
+    pub fn set_oplog_hooks(&self, hooks: oplog::OplogHooks) {
+        self.replication.set_hooks(hooks);
+    }
+
+    /// Role of one shard. Promotion changes only that shard.
+    pub fn shard_role(&self, shard_id: usize) -> IndexRole {
+        self.replication.shard_role(shard_id)
+    }
+
+    /// Fencing token of one shard. A failed promotion leaves this unchanged.
+    pub fn fencing_token(&self, shard_id: usize) -> u64 {
+        self.replication.fencing(shard_id)
+    }
+
+    /// Record the per-shard write right. Opening as backup does not grant it.
+    pub fn grant_shard_write(&self, shard_id: usize) {
+        self.replication.grant_write(shard_id);
+    }
+
+    /// Promote one shard. Without that shard's write right this fails closed.
+    pub fn promote_shard(&self, shard_id: usize, fencing: u64) -> Result<u64, String> {
+        self.replication.promote(shard_id, fencing)
+    }
+
     /// Current document count: indexed document count - deleted document count
     pub async fn current_doc_count(&self) -> usize {
         let mut current_doc_count = 0;
@@ -5177,7 +5302,23 @@ impl Index {
     }
 
     /// Reset the index to empty, while maintaining the schema.
-    pub async fn clear_index(&mut self) {
+    ///
+    /// Clear invalidates every docid issued so far. A backup index rejects the call.
+    /// An active index appends the clear record and fsyncs it before returning.
+    pub async fn clear_index(&mut self) -> Result<(), String> {
+        let replication = self.replication.clone();
+        if !replication.applying() && !replication.index_writes_allowed() {
+            return Err("backup rejects clear".into());
+        }
+        if replication.logs_index() && !replication.applying() {
+            let epoch = replication.bump_epoch();
+            oplog::append_clear(&replication, epoch)?;
+        }
+        if replication.enabled() {
+            replication.clear_pending_deletes();
+            replication.clear_blooms();
+        }
+
         let index_path = Path::new(&self.index_path_string);
         let _ = fs::remove_file(index_path.join(DICTIONARY_FILENAME));
         if let Some(spelling_correction) = self.index_config.spelling_correction.as_ref() {
@@ -5208,6 +5349,7 @@ impl Index {
         self.indexed_vector_count = 0;
         self.indexed_cluster_count = 0;
         self.deleted_doc_count = 0;
+        Ok(())
     }
 
     /// Delete index from disc and ram
@@ -5233,8 +5375,15 @@ impl Index {
     }
 
     /// Set/replace/overwrite synonyms in index
-    /// Affects only subsequently indexed documents
+    /// Affects only subsequently indexed documents.
+    /// A backup index rejects the call. An active index fsyncs the oplog record first.
     pub fn set_synonyms(&mut self, synonyms: &Vec<Synonym>) -> Result<usize, String> {
+        if !self.replication.applying() && !self.replication.index_writes_allowed() {
+            return Err("backup rejects synonyms".into());
+        }
+        if self.replication.logs_index() && !self.replication.applying() {
+            oplog::append_synonyms(&self.replication, synonyms)?;
+        }
         serde_json::to_writer(
             &File::create(Path::new(&self.index_path_string).join(SYNONYMS_FILENAME)).unwrap(),
             &synonyms,
@@ -5246,8 +5395,12 @@ impl Index {
     }
 
     /// Add/append/update/merge synonyms in index
-    /// Affects only subsequently indexed documents
+    /// Affects only subsequently indexed documents.
+    /// A backup index rejects the call. An active index fsyncs the full synonym table.
     pub fn add_synonyms(&mut self, synonyms: &[Synonym]) -> Result<usize, String> {
+        if !self.replication.applying() && !self.replication.index_writes_allowed() {
+            return Err("backup rejects synonyms".into());
+        }
         let mut merged_synonyms = if let Ok(synonym_file) =
             File::open(Path::new(&self.index_path_string).join(SYNONYMS_FILENAME))
         {
@@ -5257,6 +5410,10 @@ impl Index {
         };
 
         merged_synonyms.extend(synonyms.iter().cloned());
+
+        if self.replication.logs_index() && !self.replication.applying() {
+            oplog::append_synonyms(&self.replication, &merged_synonyms)?;
+        }
 
         serde_json::to_writer(
             &File::create(Path::new(&self.index_path_string).join(SYNONYMS_FILENAME)).unwrap(),
@@ -5280,7 +5437,9 @@ pub trait Close {
 impl Close for IndexArc {
     /// Remove index from RAM (Reverse of open_index)
     async fn close(&self) {
-        self.commit().await;
+        if let Err(err) = self.commit().await {
+            eprintln!("commit before close failed: {err}");
+        }
 
         let mut modified = false;
         for shard in self.read().await.shard_vec.iter() {
@@ -5348,7 +5507,7 @@ impl Close for IndexArc {
 #[allow(async_fn_in_trait)]
 pub trait DeleteDocument {
     /// Delete document from index by document id
-    async fn delete_document(&self, docid: u64);
+    async fn delete_document(&self, docid: u64) -> Result<(), String>;
 }
 
 /// Delete document from index by document id
@@ -5365,29 +5524,8 @@ pub trait DeleteDocument {
 /// For minimal query latency delete index and reindexing documents is preferred over deleting documents (until compaction is implemented).
 /// BM25 scores are not updated (until compaction is implemented), but the impact is minimal.
 impl DeleteDocument for IndexArc {
-    async fn delete_document(&self, docid: u64) {
-        let docid_global = self.read().await.docid_global.clone();
-        let allocated_docid_count = *docid_global.read().await as u64;
-        if docid >= allocated_docid_count {
-            return;
-        }
-        let (shard_number, shard) = {
-            let index_ref = self.read().await;
-            (
-                index_ref.shard_number as u64,
-                index_ref.shard_vec[(docid % index_ref.shard_number as u64) as usize].clone(),
-            )
-        };
-        let docid_local = docid / shard_number;
-
-        let mut shard_mut = shard.write().await;
-
-        if shard_mut.delete_hashset.insert(docid_local as usize) {
-            let mut buffer: [u8; 8] = [0; 8];
-            write_u64(docid_local, &mut buffer, 0);
-            let _ = shard_mut.delete_file.write(&buffer);
-            let _ = shard_mut.delete_file.flush();
-        }
+    async fn delete_document(&self, docid: u64) -> Result<(), String> {
+        delete_resolved(self, vec![docid], true).await
     }
 }
 
@@ -5395,7 +5533,7 @@ impl DeleteDocument for IndexArc {
 #[allow(async_fn_in_trait)]
 pub trait DeleteDocuments {
     /// Delete documents from index by document id
-    async fn delete_documents(&self, docid_vec: Vec<u64>);
+    async fn delete_documents(&self, docid_vec: Vec<u64>) -> Result<(), String>;
 }
 
 /// Delete documents from index by document id
@@ -5408,10 +5546,8 @@ pub trait DeleteDocuments {
 /// For minimal query latency delete index and reindexing documents is preferred over deleting documents (until compaction is implemented).
 /// BM25 scores are not updated (until compaction is implemented), but the impact is minimal.
 impl DeleteDocuments for IndexArc {
-    async fn delete_documents(&self, docid_vec: Vec<u64>) {
-        for docid in docid_vec {
-            self.delete_document(docid).await;
-        }
+    async fn delete_documents(&self, docid_vec: Vec<u64>) -> Result<(), String> {
+        delete_resolved(self, docid_vec, true).await
     }
 }
 
@@ -5424,14 +5560,21 @@ pub trait DeleteDocumentsByQuery {
     /// Delete documents from index by query
     /// Delete and search have identical parameters.
     /// It is recommended to test with search prior to delete to verify that only those documents are returned that you really want to delete.
-    async fn delete_documents_by_query(&self, search_request: SearchRequest);
+    async fn delete_documents_by_query(&self, search_request: SearchRequest) -> Result<(), String>;
 }
 
 /// Delete documents from index by query
 /// Delete and search have identical parameters.
 /// It is recommended to test with search prior to delete to verify that only those documents are returned that you really want to delete.
 impl DeleteDocumentsByQuery for IndexArc {
-    async fn delete_documents_by_query(&self, search_request: SearchRequest<'_>) {
+    async fn delete_documents_by_query(
+        &self,
+        search_request: SearchRequest<'_>,
+    ) -> Result<(), String> {
+        let replication = self.read().await.replication.clone();
+        if !replication.applying() && !replication.index_writes_allowed() {
+            return Err("backup rejects delete".into());
+        }
         let rlo = self
             .search(
                 search_request
@@ -5448,7 +5591,7 @@ impl DeleteDocumentsByQuery for IndexArc {
             .iter()
             .map(|result| result.doc_id as u64)
             .collect();
-        self.delete_documents(document_id_vec).await;
+        delete_resolved(self, document_id_vec, !replication.applying()).await
     }
 }
 
@@ -5460,16 +5603,20 @@ pub trait UpdateDocument {
     /// Update document in index
     /// Update_document is a combination of delete_document and index_document.
     /// All current limitations of delete_document apply.
-    async fn update_document(&self, id_document: (u64, Document));
+    async fn update_document(&self, id_document: (u64, Document)) -> Result<(), String>;
 }
 
 /// Update document in index
 /// Update_document is a combination of delete_document and index_document.
 /// All current limitations of delete_document apply.
 impl UpdateDocument for IndexArc {
-    async fn update_document(&self, id_document: (u64, Document)) {
-        self.delete_document(id_document.0).await;
-        self.index_document(id_document.1, FileType::None).await;
+    async fn update_document(&self, id_document: (u64, Document)) -> Result<(), String> {
+        let replication = self.read().await.replication.clone();
+        if !replication.applying() && !replication.index_writes_allowed() {
+            return Err("backup rejects update".into());
+        }
+        self.delete_document(id_document.0).await?;
+        self.index_document(id_document.1, FileType::None).await
     }
 }
 
@@ -5481,17 +5628,21 @@ pub trait UpdateDocuments {
     /// Update documents in index
     /// Update_document is a combination of delete_document and index_document.
     /// All current limitations of delete_document apply.
-    async fn update_documents(&self, id_document_vec: Vec<(u64, Document)>);
+    async fn update_documents(&self, id_document_vec: Vec<(u64, Document)>) -> Result<(), String>;
 }
 
 /// Update documents in index
 /// Update_document is a combination of delete_document and index_document.
 /// All current limitations of delete_document apply.
 impl UpdateDocuments for IndexArc {
-    async fn update_documents(&self, id_document_vec: Vec<(u64, Document)>) {
+    async fn update_documents(&self, id_document_vec: Vec<(u64, Document)>) -> Result<(), String> {
+        let replication = self.read().await.replication.clone();
+        if !replication.applying() && !replication.index_writes_allowed() {
+            return Err("backup rejects update".into());
+        }
         let (docid_vec, document_vec): (Vec<_>, Vec<_>) = id_document_vec.into_iter().unzip();
-        self.delete_documents(docid_vec).await;
-        self.index_documents(document_vec).await;
+        self.delete_documents(docid_vec).await?;
+        self.index_documents(document_vec).await
     }
 }
 
@@ -5500,16 +5651,100 @@ impl UpdateDocuments for IndexArc {
 pub trait IndexDocuments {
     /// Indexes a list of documents
     /// May block, if the threshold of documents indexed in parallel is exceeded.
-    async fn index_documents(&self, document_vec: Vec<Document>);
+    async fn index_documents(&self, document_vec: Vec<Document>) -> Result<(), String>;
 }
 
 impl IndexDocuments for IndexArc {
     /// Index list of documents (bulk)
     /// May block, if the threshold of documents indexed in parallel is exceeded.
-    async fn index_documents(&self, document_vec: Vec<Document>) {
-        for document in document_vec {
-            self.index_document(document, FileType::None).await;
+    ///
+    /// Standalone does not touch the oplog. An active index HMACs the batch and fsyncs
+    /// once per shard before this call returns. RAM indexing stays in spawned tasks.
+    async fn index_documents(&self, document_vec: Vec<Document>) -> Result<(), String> {
+        if document_vec.is_empty() {
+            return Ok(());
         }
+        let index = self.read().await;
+        if !index.replication.enabled() {
+            drop(index);
+            for document in document_vec {
+                self.index_document(document, FileType::None).await?;
+            }
+            return Ok(());
+        }
+        let replication = Arc::clone(&index.replication);
+        let shard_number = index.shard_number;
+        let docid_global_arc = Arc::clone(&index.docid_global);
+        let mut shard_arcs = Vec::with_capacity(index.shard_vec.len());
+        for shard in index.shard_vec.iter() {
+            shard_arcs.push(Arc::clone(shard));
+        }
+        drop(index);
+
+        if !replication.applying() && !replication.index_writes_allowed() {
+            return Err("backup rejects index".into());
+        }
+
+        let start = {
+            let mut docid_global = docid_global_arc.write().await;
+            let start = *docid_global;
+            if !replication.applying() {
+                let mut seen = vec![false; shard_number];
+                for offset in 0..document_vec.len() {
+                    let shard_id = (start + offset) % shard_number;
+                    if seen[shard_id] {
+                        continue;
+                    }
+                    seen[shard_id] = true;
+                    if !replication.writes_allowed(shard_id) {
+                        return Err("backup rejects index".into());
+                    }
+                }
+            }
+            *docid_global += document_vec.len();
+            start
+        };
+
+        if !replication.applying() {
+            let epoch = replication.doc_epoch();
+            let mut groups: Vec<Vec<usize>> = vec![Vec::new(); shard_number];
+            for offset in 0..document_vec.len() {
+                groups[(start + offset) % shard_number].push(offset);
+            }
+            for (shard_id, offsets) in groups.into_iter().enumerate() {
+                if offsets.is_empty() || !replication.logs_shard(shard_id) {
+                    continue;
+                }
+                let pending: Vec<oplog::PendingIndex<'_>> = offsets
+                    .iter()
+                    .map(|offset| oplog::PendingIndex {
+                        docid: (start + *offset) as u64,
+                        epoch,
+                        document: &document_vec[*offset],
+                        file: None,
+                    })
+                    .collect();
+                oplog::append_index_batch(&replication, shard_id, &pending)?;
+            }
+        }
+
+        for (offset, document) in document_vec.into_iter().enumerate() {
+            let docid = start + offset;
+            let shard_id = docid % shard_number;
+            let shard_arc = Arc::clone(&shard_arcs[shard_id]);
+            let semaphore = shard_arc.read().await.semaphore.clone();
+            let permit = semaphore.acquire_owned().await.unwrap();
+            INDEX_RUNTIME.handle().spawn(async move {
+                if let Err(err) = shard_arc
+                    .index_document_shard(document, FileType::None, docid)
+                    .await
+                {
+                    eprintln!("index_document failed: {err}");
+                }
+                drop(permit);
+            });
+        }
+        Ok(())
     }
 }
 
@@ -5518,32 +5753,189 @@ impl IndexDocuments for IndexArc {
 pub trait IndexDocument {
     /// Indexes a single document
     /// May block, if the threshold of documents indexed in parallel is exceeded.
-    async fn index_document(&self, document: Document, file: FileType);
+    async fn index_document(&self, document: Document, file: FileType) -> Result<(), String>;
 }
 
 impl IndexDocument for IndexArc {
     /// Index document
     /// May block, if the threshold of documents indexed in parallel is exceeded.
-    async fn index_document(&self, document: Document, file: FileType) {
-        let shard_number = self.read().await.shard_number;
-        let docid_global_arc = self.read().await.docid_global.clone();
-        let mut docid_global = docid_global_arc.write().await;
-        let docid_global_clone = *docid_global;
-        let shard_id = *docid_global % shard_number;
+    ///
+    /// With replication on, the oplog record is fsynced before this call returns.
+    /// Indexing in RAM stays in a spawned task. A backup index returns an error.
+    async fn index_document(&self, document: Document, file: FileType) -> Result<(), String> {
+        let (shard_number, docid_global_arc, replication) = {
+            let index = self.read().await;
+            let shard_number = index.shard_number;
+            let docid_global_arc = Arc::clone(&index.docid_global);
+            if !index.replication.enabled() {
+                (shard_number, docid_global_arc, None)
+            } else if !index.replication.applying() && !index.replication.index_writes_allowed() {
+                return Err("backup rejects index".into());
+            } else {
+                (
+                    shard_number,
+                    docid_global_arc,
+                    Some(Arc::clone(&index.replication)),
+                )
+            }
+        };
+        let Some(replication) = replication else {
+            return index_document_unlogged(self, document, file, shard_number, docid_global_arc)
+                .await;
+        };
 
-        let shard_arc = self.read().await.shard_vec[shard_id].clone();
+        let (docid, shard_id) = {
+            let mut docid_global = docid_global_arc.write().await;
+            let docid = *docid_global;
+            let shard_id = docid % shard_number;
+            if !replication.applying() && !replication.writes_allowed(shard_id) {
+                return Err("backup rejects index".into());
+            }
+            *docid_global += 1;
+            (docid, shard_id)
+        };
+
+        if replication.logs_shard(shard_id) && !replication.applying() {
+            oplog::append_index(
+                &replication,
+                shard_id,
+                docid as u64,
+                replication.doc_epoch(),
+                &document,
+                logged_from_file(&file)?,
+            )?;
+        }
+
+        let shard_arc = Arc::clone(&self.read().await.shard_vec[shard_id]);
         let semaphore = shard_arc.read().await.semaphore.clone();
         let permit = semaphore.acquire_owned().await.unwrap();
-
-        *docid_global += 1;
-        drop(docid_global);
-
         INDEX_RUNTIME.handle().spawn(async move {
-            shard_arc
-                .index_document_shard(document, file, docid_global_clone)
-                .await;
+            if let Err(err) = shard_arc.index_document_shard(document, file, docid).await {
+                eprintln!("index_document failed: {err}");
+            }
             drop(permit);
         });
+        Ok(())
+    }
+}
+
+async fn index_document_unlogged(
+    index: &IndexArc,
+    document: Document,
+    file: FileType,
+    shard_number: usize,
+    docid_global_arc: Arc<RwLock<usize>>,
+) -> Result<(), String> {
+    let mut docid_global = docid_global_arc.write().await;
+    let docid = *docid_global;
+    let shard_id = docid % shard_number;
+    let shard_arc = Arc::clone(&index.read().await.shard_vec[shard_id]);
+    let semaphore = shard_arc.read().await.semaphore.clone();
+    let permit = semaphore.acquire_owned().await.unwrap();
+    *docid_global += 1;
+    drop(docid_global);
+
+    INDEX_RUNTIME.handle().spawn(async move {
+        if let Err(err) = shard_arc.index_document_shard(document, file, docid).await {
+            eprintln!("index_document failed: {err}");
+        }
+        drop(permit);
+    });
+    Ok(())
+}
+
+/// Index one document at a docid taken from an oplog record.
+#[allow(async_fn_in_trait)]
+pub trait IndexDocumentAt {
+    /// Index `document` at `docid` without allocating a new id.
+    ///
+    /// Replay uses this so a backup keeps the active's docid. When this shard is
+    /// active and the call is not itself a replay, the record is fsynced first.
+    async fn index_document_at(
+        &self,
+        docid: u64,
+        document: Document,
+        file: FileType,
+    ) -> Result<(), String>;
+}
+
+impl IndexDocumentAt for IndexArc {
+    async fn index_document_at(
+        &self,
+        docid: u64,
+        document: Document,
+        file: FileType,
+    ) -> Result<(), String> {
+        let (shard, replication, shard_id) = {
+            let index = self.read().await;
+            let shard_number = index.shard_number.max(1);
+            let shard_id = (docid as usize) % shard_number;
+            (
+                Arc::clone(&index.shard_vec[shard_id]),
+                Arc::clone(&index.replication),
+                shard_id,
+            )
+        };
+        if !replication.applying() && !replication.writes_allowed(shard_id) {
+            return Err("backup rejects index".into());
+        }
+        if replication.logs_shard(shard_id) && !replication.applying() {
+            oplog::append_index(
+                &replication,
+                shard_id,
+                docid,
+                replication.doc_epoch(),
+                &document,
+                logged_from_file(&file)?,
+            )?;
+        }
+        {
+            let docid_global = self.read().await.docid_global.clone();
+            let mut allocated = docid_global.write().await;
+            let next = docid as usize + 1;
+            if *allocated < next {
+                *allocated = next;
+            }
+        }
+        shard
+            .index_document_shard(document, file, docid as usize)
+            .await?;
+        flush_pending(self, &replication).await
+    }
+}
+
+/// Replay the per-shard oplog after the last acceptable generation.
+#[allow(async_fn_in_trait)]
+pub trait ApplyOplog {
+    /// Apply index and shard records in seq order, one record at a time.
+    async fn apply_oplog(&self) -> Result<(), String>;
+}
+
+impl ApplyOplog for IndexArc {
+    async fn apply_oplog(&self) -> Result<(), String> {
+        apply_oplog_inner(self).await
+    }
+}
+
+/// Wait until RAM indexing of documents already submitted has finished.
+#[allow(async_fn_in_trait)]
+pub trait WaitForIndexing {
+    /// Does not commit. The oplog record is already durable when `index_document` returns.
+    async fn wait_for_indexing(&self);
+}
+
+impl WaitForIndexing for IndexArc {
+    async fn wait_for_indexing(&self) {
+        let n = self.read().await.shard_vec.len();
+        for i in 0..n {
+            let shard = {
+                let index = self.read().await;
+                Arc::clone(&index.shard_vec[i])
+            };
+            let semaphore = shard.read().await.semaphore.clone();
+            let permit = semaphore.acquire_owned().await.unwrap();
+            drop(permit);
+        }
     }
 }
 
@@ -5552,7 +5944,12 @@ impl IndexDocument for IndexArc {
 pub(crate) trait IndexDocumentShard {
     /// Indexes a single document
     /// May block, if the threshold of documents indexed in parallel is exceeded.
-    async fn index_document_shard(&self, document: Document, file: FileType, docid_global: usize);
+    async fn index_document_shard(
+        &self,
+        document: Document,
+        file: FileType,
+        docid_global: usize,
+    ) -> Result<(), String>;
 }
 
 /// Recursively extract strings from a serde_json::Value and append them to a vector of Strings.
@@ -5577,7 +5974,12 @@ pub(crate) fn object_values_to_string_vec_recursive(value: &Value, out: &mut Vec
 impl IndexDocumentShard for ShardArc {
     /// Index document
     /// May block, if the threshold of documents indexed in parallel is exceeded.
-    async fn index_document_shard(&self, document: Document, file: FileType, docid_global: usize) {
+    async fn index_document_shard(
+        &self,
+        document: Document,
+        file: FileType,
+        docid_global: usize,
+    ) -> Result<(), String> {
         let shard_arc_clone = self.clone();
         let shard_ref = self.read().await;
         let schema = shard_ref.indexed_schema_vec.clone();
@@ -5731,7 +6133,7 @@ impl IndexDocumentShard for ShardArc {
 
         shard_arc_clone
             .index_document_shard_2(document_item, file, docid_global)
-            .await;
+            .await
     }
 }
 
@@ -5742,7 +6144,7 @@ pub(crate) trait IndexDocumentShard2 {
         document_item: DocumentItem,
         file: FileType,
         docid_global: usize,
-    );
+    ) -> Result<(), String>;
 }
 
 impl IndexDocumentShard2 for ShardArc {
@@ -5751,7 +6153,7 @@ impl IndexDocumentShard2 for ShardArc {
         document_item: DocumentItem,
         file: FileType,
         docid_global: usize,
-    ) {
+    ) -> Result<(), String> {
         let mut shard_mut = self.write().await;
 
         let docid_local = docid_global / shard_mut.shard_number;
@@ -5760,12 +6162,32 @@ impl IndexDocumentShard2 for ShardArc {
 
         let do_commit = shard_mut.block_id != docid_local >> 16;
         if do_commit {
+            let shard_id = shard_mut.index_config.id as usize;
+            let logs =
+                shard_mut.replication.logs_shard(shard_id) && !shard_mut.replication.applying();
+            let guard = if logs {
+                Some(oplog::TruncateGuard::arm(
+                    shard_mut.replication.clone(),
+                    shard_id,
+                ))
+            } else {
+                None
+            };
             if shard_mut.is_vector_indexing {
                 shard_mut.commit_vector_shard().await;
             }
             shard_mut.commit_lexical_shard(docid_local).await;
 
             shard_mut.block_id = docid_local >> 16;
+            drop(guard);
+            if logs {
+                drop(shard_mut);
+                {
+                    let shard_ref = self.read().await;
+                    oplog::log_commit(&shard_ref, true, Some(docid_global as u64))?;
+                }
+                shard_mut = self.write().await;
+            }
         }
 
         if shard_mut.is_vector_indexing {
@@ -6114,6 +6536,12 @@ impl IndexDocumentShard2 for ShardArc {
         }
 
         let mut unique_terms = document_item.unique_terms;
+        if shard_mut.replication.enabled() {
+            let shard_id = shard_mut.index_config.id as usize;
+            shard_mut
+                .replication
+                .note_terms(shard_id, unique_terms.keys().map(String::as_str));
+        }
         if !shard_mut.synonyms_map.is_empty() {
             let unique_terms_clone = unique_terms.clone();
             for term in unique_terms_clone.iter() {
@@ -6172,6 +6600,7 @@ impl IndexDocumentShard2 for ShardArc {
             drop(shard_mut);
             warmup(self).await;
         }
+        Ok(())
     }
 }
 
@@ -6179,4 +6608,268 @@ pub(crate) struct DocumentItem {
     pub document: Document,
     pub unique_terms: AHashMap<String, TermObject>,
     pub field_vec: Vec<(usize, u8, u32, u32)>,
+}
+
+fn logged_from_file(file: &FileType) -> Result<Option<LoggedFile>, String> {
+    match file {
+        FileType::None => Ok(None),
+        FileType::Bytes(path, bytes) => Ok(Some(LoggedFile {
+            name: file_name(path),
+            bytes_b64: B64.encode(bytes.as_ref()),
+        })),
+        FileType::Path(path) => {
+            let bytes = fs::read(path).map_err(|err| err.to_string())?;
+            Ok(Some(LoggedFile {
+                name: file_name(path),
+                bytes_b64: B64.encode(bytes),
+            }))
+        }
+    }
+}
+
+fn file_from_logged(file: Option<LoggedFile>) -> Result<FileType, String> {
+    let Some(file) = file else {
+        return Ok(FileType::None);
+    };
+    if file.bytes_b64.is_empty() {
+        return Ok(FileType::None);
+    }
+    let bytes = B64.decode(file.bytes_b64).map_err(|err| err.to_string())?;
+    let name = if file.name.is_empty() {
+        "file.bin".to_string()
+    } else {
+        file.name
+    };
+    Ok(FileType::Bytes(
+        PathBuf::from(name).into_boxed_path(),
+        bytes.into_boxed_slice(),
+    ))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file")
+        .to_string()
+}
+
+async fn delete_one(index: &IndexArc, docid: u64) {
+    let (shard_number, shard) = {
+        let index_ref = index.read().await;
+        let shard_number = index_ref.shard_number.max(1) as u64;
+        let shard = index_ref.shard_vec[(docid % shard_number) as usize].clone();
+        (shard_number, shard)
+    };
+    let docid_local = docid / shard_number;
+    let mut shard_mut = shard.write().await;
+    if shard_mut.delete_hashset.insert(docid_local as usize) {
+        let mut buffer: [u8; 8] = [0; 8];
+        write_u64(docid_local, &mut buffer, 0);
+        let _ = shard_mut.delete_file.write(&buffer);
+        let _ = shard_mut.delete_file.flush();
+    }
+}
+
+/// Log resolved docids, never the query. Unallocated ids wait until replay indexes them.
+async fn delete_resolved(index: &IndexArc, docids: Vec<u64>, log: bool) -> Result<(), String> {
+    {
+        let guard = index.read().await;
+        if !guard.replication.enabled() {
+            let allocated = *guard.docid_global.read().await as u64;
+            drop(guard);
+            for docid in docids {
+                if docid < allocated {
+                    delete_one(index, docid).await;
+                }
+            }
+            return Ok(());
+        }
+    }
+    let replication = index.read().await.replication.clone();
+    if log && !replication.applying() && !replication.index_writes_allowed() {
+        return Err("backup rejects delete".into());
+    }
+    let shard_count = index.read().await.shard_number.max(1);
+    if log && !replication.applying() {
+        for docid in &docids {
+            let shard_id = (*docid as usize) % shard_count;
+            if !replication.writes_allowed(shard_id) {
+                return Err("backup rejects delete".into());
+            }
+        }
+    }
+    let allocated = *index.read().await.docid_global.read().await as u64;
+    let mut ready = Vec::new();
+    for docid in docids {
+        if docid >= allocated {
+            if !log && replication.enabled() {
+                replication.push_pending_delete(docid);
+            }
+            continue;
+        }
+        ready.push(docid);
+    }
+    if log && replication.enabled() && !replication.applying() {
+        oplog::append_deletes(&replication, shard_count, &ready)?;
+    }
+    for docid in ready {
+        delete_one(index, docid).await;
+    }
+    Ok(())
+}
+
+async fn flush_pending(index: &IndexArc, replication: &Replication) -> Result<(), String> {
+    if !replication.enabled() {
+        return Ok(());
+    }
+    let allocated = *index.read().await.docid_global.read().await as u64;
+    for docid in replication.take_pending_deletes(allocated) {
+        delete_one(index, docid).await;
+    }
+    Ok(())
+}
+
+async fn apply_oplog_inner(index: &IndexArc) -> Result<(), String> {
+    let (path, shard_dirs, replication) = {
+        let guard = index.read().await;
+        if !guard.replication.enabled() {
+            return Ok(());
+        }
+        let mut dirs = Vec::new();
+        for shard in &guard.shard_vec {
+            dirs.push(shard.read().await.index_path_string.clone());
+        }
+        (
+            PathBuf::from(&guard.index_path_string),
+            dirs,
+            guard.replication.clone(),
+        )
+    };
+    let mut bootstrap = Vec::with_capacity(shard_dirs.len());
+    for (shard_id, dir) in shard_dirs.iter().enumerate() {
+        let dir = Path::new(dir);
+        bootstrap.push(oplog::load_bootstrap(dir)?);
+        oplog::absorb_generation_bloom(&replication, shard_id, dir);
+    }
+    let index_cut = bootstrap.iter().map(|boot| boot.seq).min().unwrap_or(0);
+    if index_cut == 0 && replication.enabled() {
+        replication.set_epoch(1);
+    }
+    let replay = oplog::read_replay(&path, shard_dirs.len())?;
+    let shard_count = shard_dirs.len().max(1) as u64;
+    replication.set_applying(true);
+    let result = apply_replay(
+        index,
+        &replication,
+        &bootstrap,
+        index_cut,
+        shard_count,
+        replay,
+    )
+    .await;
+    replication.set_applying(false);
+    result
+}
+
+async fn apply_replay(
+    index: &IndexArc,
+    replication: &Replication,
+    bootstrap: &[oplog::ShardBootstrap],
+    index_cut: u64,
+    shard_count: u64,
+    replay: Vec<oplog::Replay>,
+) -> Result<(), String> {
+    for item in replay {
+        match item {
+            oplog::Replay::Index(record) if record.seq() > index_cut => {
+                oplog::verify_index_record(replication, &record)?;
+                match record {
+                    oplog::IndexRecord::Clear { epoch_after, .. } => {
+                        replication.clear_pending_deletes();
+                        replication.set_epoch(epoch_after);
+                        index.write().await.clear_index().await?;
+                    }
+                    oplog::IndexRecord::Synonyms { synonyms, .. } => {
+                        index.write().await.set_synonyms(&synonyms)?;
+                    }
+                }
+            }
+            oplog::Replay::Shard(shard_id, record) => {
+                let boot = bootstrap[shard_id];
+                let skip = match &record {
+                    oplog::ShardRecord::Index { seq, docid, .. } => {
+                        let local = *docid / shard_count;
+                        *seq <= boot.seq && local < boot.committed_docs
+                    }
+                    other => other.seq() <= boot.seq,
+                };
+                if skip {
+                    continue;
+                }
+                oplog::verify_shard_record(replication, &record)?;
+                match record {
+                    oplog::ShardRecord::Index {
+                        docid,
+                        epoch,
+                        document,
+                        file,
+                        ..
+                    } => {
+                        if epoch != 0 && epoch != replication.doc_epoch() {
+                            continue;
+                        }
+                        index
+                            .index_document_at(docid, document, file_from_logged(file)?)
+                            .await?;
+                    }
+                    oplog::ShardRecord::Delete { docids, .. } => {
+                        delete_resolved(index, docids, false).await?;
+                    }
+                    oplog::ShardRecord::Commit { auto, .. } => {
+                        if !auto {
+                            index.commit().await?;
+                        }
+                    }
+                }
+            }
+            oplog::Replay::Index(_) => {}
+        }
+    }
+    flush_pending(index, replication).await?;
+    commit_backup_tail(index, replication).await
+}
+
+/// A backup never answers `include_uncommitted`. Commit the replayed tail and
+/// publish its generation so a normal search sees those documents.
+async fn commit_backup_tail(index: &IndexArc, replication: &Replication) -> Result<(), String> {
+    if replication.index_role() != IndexRole::Backup {
+        return Ok(());
+    }
+    let pending = {
+        let guard = index.read().await;
+        let mut pending = Vec::new();
+        for shard in &guard.shard_vec {
+            let shard = shard.read().await;
+            if shard.uncommitted && shard.indexed_doc_count > shard.committed_doc_count {
+                pending.push(shard.index_config.id as usize);
+            }
+        }
+        pending
+    };
+    if pending.is_empty() {
+        return Ok(());
+    }
+    index.commit().await?;
+    let guard = index.read().await;
+    for shard_id in pending {
+        let Some(shard) = guard.shard_vec.get(shard_id) else {
+            continue;
+        };
+        let shard = shard.read().await;
+        let seq = oplog::shard_high_water(&replication.index_path(), shard_id)?;
+        if seq > 0 {
+            oplog::publish_generation_only(&shard, seq)?;
+        }
+    }
+    Ok(())
 }

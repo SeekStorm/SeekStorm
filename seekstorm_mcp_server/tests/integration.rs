@@ -1,3 +1,5 @@
+//! Embedded MCP server round trip over stdio.
+
 mod common;
 
 use serde_json::{Value, json};

@@ -297,12 +297,12 @@ async fn index_json_file(index_arc: IndexArc, path: PathBuf) -> Result<usize, St
 
     let mut count = 0;
     while let Some(document) = receiver.recv().await {
-        index_arc.index_document(document, FileType::None).await;
+        let _ = index_arc.index_document(document, FileType::None).await;
         count += 1;
     }
     let parse_result = parser.await.map_err(|err| err.to_string())?;
     parse_result?;
-    index_arc.commit().await;
+    let _ = index_arc.commit().await;
     Ok(count)
 }
 
@@ -464,7 +464,7 @@ impl SeekStormMcpServer {
             Ok(document) => document,
             Err(err) => return Ok(CallToolResult::error(vec![ContentBlock::text(err)])),
         };
-        index_arc.index_document(document, FileType::None).await;
+        let _ = index_arc.index_document(document, FileType::None).await;
         let count = index_arc.read().await.indexed_doc_count().await;
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Document indexed. Total indexed documents: {count}"
@@ -490,7 +490,7 @@ impl SeekStormMcpServer {
                 )]));
             }
         };
-        index_arc.index_documents(document_vec).await;
+        let _ = index_arc.index_documents(document_vec).await;
         let count = index_arc.read().await.indexed_doc_count().await;
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Documents indexed. Total indexed documents: {count}"
@@ -640,7 +640,7 @@ impl SeekStormMcpServer {
         Parameters(params): Parameters<DocIdParams>,
     ) -> Result<CallToolResult, McpError> {
         let index_arc = self.active_index().await;
-        index_arc.delete_documents(vec![params.doc_id]).await;
+        let _ = index_arc.delete_documents(vec![params.doc_id]).await;
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Document {} deleted",
             params.doc_id
@@ -654,7 +654,7 @@ impl SeekStormMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let index_arc = self.active_index().await;
         let count = params.doc_ids.len();
-        index_arc.delete_documents(params.doc_ids).await;
+        let _ = index_arc.delete_documents(params.doc_ids).await;
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "{count} document(s) deleted"
         ))]))
@@ -664,7 +664,7 @@ impl SeekStormMcpServer {
         description = "Commit the index to disk, persisting all indexed documents since the last commit."
     )]
     async fn commit(&self) -> Result<CallToolResult, McpError> {
-        self.active_index().await.commit().await;
+        let _ = self.active_index().await.commit().await;
         Ok(CallToolResult::success(vec![ContentBlock::text(
             "Index committed",
         )]))
@@ -719,7 +719,7 @@ impl SeekStormMcpServer {
             Ok(index) => index,
             Err(err) => return Ok(CallToolResult::error(vec![ContentBlock::text(err)])),
         };
-        self.active_index().await.commit().await;
+        let _ = self.active_index().await.commit().await;
         *self.index_arc.write().await = new_index;
         *self.index_path.write().await = index_path.clone();
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
@@ -740,7 +740,7 @@ impl SeekStormMcpServer {
             Ok(index) => index,
             Err(err) => return Ok(CallToolResult::error(vec![ContentBlock::text(err)])),
         };
-        self.active_index().await.commit().await;
+        let _ = self.active_index().await.commit().await;
         *self.index_arc.write().await = new_index;
         *self.index_path.write().await = index_path.clone();
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
@@ -764,7 +764,8 @@ impl SeekStormMcpServer {
                 )]));
             }
         };
-        self.active_index()
+        let _ = self
+            .active_index()
             .await
             .update_document((params.doc_id, document))
             .await;
@@ -797,7 +798,7 @@ impl SeekStormMcpServer {
             }
         };
         let count = documents.len();
-        self.active_index().await.update_documents(documents).await;
+        let _ = self.active_index().await.update_documents(documents).await;
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Updated {count} document(s)"
         ))]))
@@ -999,7 +1000,7 @@ impl SeekStormMcpServer {
             }
         }
 
-        index_arc
+        let _ = index_arc
             .delete_documents_by_query(SearchRequest {
                 query_string: &params.query,
                 query_vector: query_vector.map(Into::into),
@@ -1025,7 +1026,7 @@ impl SeekStormMcpServer {
     )]
     async fn clear_index(&self) -> Result<CallToolResult, McpError> {
         let index_arc = self.active_index().await;
-        index_arc.write().await.clear_index().await;
+        let _ = index_arc.write().await.clear_index().await;
         Ok(CallToolResult::success(vec![ContentBlock::text(
             "Index cleared",
         )]))
@@ -1062,7 +1063,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let index_state = server.index_arc.clone();
     let service = server.serve(stdio()).await?;
     service.waiting().await?;
-    index_state.read().await.commit().await;
+    let _ = index_state.read().await.commit().await;
 
     Ok(())
 }

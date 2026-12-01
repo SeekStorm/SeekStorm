@@ -1,0 +1,25 @@
+[package]
+name = "seekstorm_swarm"
+version = "5.2.1"
+authors = ["Wolf Garbe <wolf.garbe@seekstorm.com>"]
+license = "Apache-2.0"
+description = "Post-quantum hybrid suite pq1 and swarm rights for SeekStorm"
+edition = "2024"
+publish = false
+
+[dependencies]
+aes-gcm = "0.11"
+argon2 = "0.6"
+ed25519-dalek = "3"
+getrandom = "0.4"
+hkdf = "0.13"
+hmac = "0.13"
+ml-dsa = { version = "0.1", features = ["getrandom"] }
+ml-kem = { version = "0.3", features = ["getrandom"] }
+sha2 = "0.11"
+shake = "0.1"
+x25519-dalek = { version = "3", features = ["getrandom"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

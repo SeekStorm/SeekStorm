@@ -37,7 +37,7 @@ serde_json = { version = "1.0.154", features = ["preserve_order"] }
 tokio = { version = "1.54.1", features = ["full"] }
 base64 = "0.23.1"
 num-format = "0.4.4"
-ahash ={ version = "0.8.12", features = ["serde"]}
+ahash ={ version = "0.8.15", features = ["serde"]}
 gxhash = { version = "3.5.0", features = ["deterministic"], optional = true }
 symspell_complete_rs = "0.0.5"
 rand = { version = "0.10.4", features = ["chacha"]}
@@ -58,11 +58,11 @@ memmap2 = "0.9.12"
 regex-syntax = "0.8.12"
 indexmap = { version = "2.14.2", features = ["serde"]}
 unicode-normalization = "0.1.26"
-finl_unicode = "1.4.0"
+finl_unicode = "1.5.1"
 colored = "3.1.1"
 walkdir = "2.5.1"
 pdfium-render = { version ="0.9.6",  features = ["thread_safe"], optional = true}
-jiff = "1.0.2"
+jiff = "1.0.3"
 utoipa = { version ="6.0.0",  features = ["preserve_order","preserve_path_order","yaml","indexmap"]}
 num_cpus = "1.17.0"
 csv = "1.4.0"

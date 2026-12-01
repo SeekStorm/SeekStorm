@@ -1,3 +1,5 @@
+//! Contract of the embedded MCP tool list.
+
 mod common;
 
 use serde_json::{Value, json};

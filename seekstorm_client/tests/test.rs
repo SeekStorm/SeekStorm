@@ -12,19 +12,27 @@ pub(crate) static CLIENT: LazyLock<RestClient> = LazyLock::new(|| RestClient::ne
 pub(crate) static SERVER_BINARY_PATH: LazyLock<PathBuf> =
     LazyLock::new(|| get_server_binary_path());
 
-pub(crate) static BASE_URL: &str = "http://127.0.0.1:80";
+pub(crate) static BASE_URL: &str = "http://127.0.0.1:18080";
 pub(crate) static DEMO_API_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-pub(crate) static MASTER_API_KEY: &str = "/iWStCpyfpd/BVlHOFtwnMgrFrmof4jGq/OQDWXQzcM=";
+/// SHA-256 of the test secret `1234`, which every spawned server is forced to use.
+pub(crate) static MASTER_API_KEY: &str = "A6xnQhbz4Vx2HuGl4lXwZ5U2I8iziLRFnhP5eNfIRvQ=";
 
 fn get_server_binary_path() -> PathBuf {
-    // 1. Start from the client package directory (where the test executes)
-    let mut path = env::current_dir().expect("Failed to get current dir");
+    // Honor CARGO_TARGET_DIR so a private target directory (for example target-http)
+    // is the same place `cargo build -p seekstorm_server` writes the binary.
+    let mut path = if let Some(target_dir) = env::var_os("CARGO_TARGET_DIR") {
+        PathBuf::from(target_dir)
+    } else {
+        // 1. Start from the client package directory (where the test executes)
+        let mut path = env::current_dir().expect("Failed to get current dir");
 
-    // 2. Pop out to the workspace root directory
-    path.pop();
+        // 2. Pop out to the workspace root directory
+        path.pop();
 
-    // 3. Navigate into the shared workspace target output directory
-    path.push("target");
+        // 3. Navigate into the shared workspace target output directory
+        path.push("target");
+        path
+    };
 
     // If you run 'cargo test', it builds under 'debug'.
     // If you run 'cargo test --release', it builds under 'release'.
@@ -58,6 +66,14 @@ async fn test_20_live() {
         build_cmd.arg("--release");
     }
 
+    // Cargo test exports CARGO_MANIFEST_DIR. Leaving it set dirties the server build.
+    for (key, _) in env::vars_os() {
+        let name = key.to_string_lossy();
+        if name.starts_with("CARGO_") && name != "CARGO_TARGET_DIR" {
+            build_cmd.env_remove(key);
+        }
+    }
+
     let build_status = build_cmd
         .status()
         .await
@@ -82,10 +98,9 @@ async fn test_20_live() {
     // 1. Automatically launch the freshly built server binary
     let mut server_child = Command::new(&*SERVER_BINARY_PATH)
         .arg(format!("local_ip=127.0.0.1"))
-        .arg(format!("local_port=80"))
+        .arg(format!("local_port=18080"))
         .arg(format!("index_path=index_test"))
-        // 👇 Set environment variables specifically for the server process here
-        //.env("MASTER_KEY_SECRET", "1234")
+        .env("MASTER_KEY_SECRET", "1234")
         .spawn()
         .expect("Failed to start seekstorm_server binary");
 
@@ -114,8 +129,9 @@ async fn test_21_create_apikey() {
     // 1. Automatically launch the freshly built server binary
     let mut server_child = Command::new(&*SERVER_BINARY_PATH)
         .arg(format!("local_ip=127.0.0.1"))
-        .arg(format!("local_port=80"))
+        .arg(format!("local_port=18080"))
         .arg(format!("index_path=index_test"))
+        .env("MASTER_KEY_SECRET", "1234")
         .spawn()
         .expect("Failed to start seekstorm_server binary");
 
@@ -157,8 +173,9 @@ async fn test_22_create_index() {
     // 1. Automatically launch the freshly built server binary
     let mut server_child = Command::new(&*SERVER_BINARY_PATH)
         .arg(format!("local_ip=127.0.0.1"))
-        .arg(format!("local_port=80"))
+        .arg(format!("local_port=18080"))
         .arg(format!("index_path=index_test"))
+        .env("MASTER_KEY_SECRET", "1234")
         .spawn()
         .expect("Failed to start seekstorm_server binary");
 
@@ -207,8 +224,9 @@ async fn test_23_index_documents() {
     // 1. Automatically launch the freshly built server binary
     let mut server_child = Command::new(&*SERVER_BINARY_PATH)
         .arg(format!("local_ip=127.0.0.1"))
-        .arg(format!("local_port=80"))
+        .arg(format!("local_port=18080"))
         .arg(format!("index_path=index_test"))
+        .env("MASTER_KEY_SECRET", "1234")
         .spawn()
         .expect("Failed to start seekstorm_server binary");
 
@@ -256,8 +274,9 @@ async fn test_24_query_index() {
     // 1. Automatically launch the freshly built server binary
     let mut server_child = Command::new(&*SERVER_BINARY_PATH)
         .arg(format!("local_ip=127.0.0.1"))
-        .arg(format!("local_port=80"))
+        .arg(format!("local_port=18080"))
         .arg(format!("index_path=index_test"))
+        .env("MASTER_KEY_SECRET", "1234")
         .spawn()
         .expect("Failed to start seekstorm_server binary");
 
@@ -324,8 +343,9 @@ async fn test_25_get_document() {
     // 1. Automatically launch the freshly built server binary
     let mut server_child = Command::new(&*SERVER_BINARY_PATH)
         .arg(format!("local_ip=127.0.0.1"))
-        .arg(format!("local_port=80"))
+        .arg(format!("local_port=18080"))
         .arg(format!("index_path=index_test"))
+        .env("MASTER_KEY_SECRET", "1234")
         .spawn()
         .expect("Failed to start seekstorm_server binary");
 
@@ -371,8 +391,9 @@ async fn test_26_clear_index() {
     // 1. Automatically launch the freshly built server binary
     let mut server_child = Command::new(&*SERVER_BINARY_PATH)
         .arg(format!("local_ip=127.0.0.1"))
-        .arg(format!("local_port=80"))
+        .arg(format!("local_port=18080"))
         .arg(format!("index_path=index_test"))
+        .env("MASTER_KEY_SECRET", "1234")
         .spawn()
         .expect("Failed to start seekstorm_server binary");
 

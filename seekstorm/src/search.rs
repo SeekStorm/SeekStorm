@@ -8,6 +8,10 @@ use crate::index::{
 };
 use crate::iterator::{search_iterator_index, search_iterator_shard};
 use crate::min_heap::{Result, result_ordering_root};
+use crate::oplog::{self, IndexRole, ManifestQuery};
+use crate::remote_fanout::{
+    FanoutSource, ShardCandidate, decode_bloom, plan_fanout, plan_from_cache,
+};
 use crate::tokenizer::{tokenizer, tokenizer_lite};
 use crate::union::{union_docid_2, union_docid_3};
 use crate::utils::{
@@ -1302,6 +1306,175 @@ pub(crate) struct ResultSortIndex<'a> {
 /// longitude lon
 pub type Point = Vec<f64>;
 
+/// A stable generation whose file lengths still match, or nothing.
+///
+/// A missing file, a length mismatch, or a manifest copied mid-truncate is not a summary.
+/// An undecodable bloom stays on the generation; the planner does not treat that as a miss.
+fn stable_generation(shard_dir: &str) -> Option<oplog::Generation> {
+    let dir = std::path::Path::new(shard_dir);
+    if !oplog::generation_path(dir).exists() {
+        return None;
+    }
+    let generation = oplog::read_generation(dir).ok()?;
+    oplog::accept_generation(dir, &generation).ok()?;
+    Some(generation)
+}
+
+fn exact_f64_u64(value: u64) -> Option<f64> {
+    let converted = value as f64;
+    (converted as u64 == value).then_some(converted)
+}
+
+fn exact_f64_i64(value: i64) -> Option<f64> {
+    let converted = value as f64;
+    (converted as i64 == value).then_some(converted)
+}
+
+/// First numeric facet range whose bounds survive conversion to `f64`.
+///
+/// The planner's range is inclusive. These filters are exclusive at the end, so `high`
+/// stays at the exclusive end and a shard that only touches that end is not skipped.
+fn first_numeric_range(filters: &[FacetFilter]) -> Option<(String, f64, f64)> {
+    for filter in filters {
+        let range = match filter {
+            FacetFilter::U8 { field, filter } => Some((
+                field.clone(),
+                f64::from(filter.start),
+                f64::from(filter.end),
+            )),
+            FacetFilter::U16 { field, filter } => Some((
+                field.clone(),
+                f64::from(filter.start),
+                f64::from(filter.end),
+            )),
+            FacetFilter::U32 { field, filter } => Some((
+                field.clone(),
+                f64::from(filter.start),
+                f64::from(filter.end),
+            )),
+            FacetFilter::U64 { field, filter } => {
+                match (exact_f64_u64(filter.start), exact_f64_u64(filter.end)) {
+                    (Some(low), Some(high)) => Some((field.clone(), low, high)),
+                    _ => None,
+                }
+            }
+            FacetFilter::I8 { field, filter } => Some((
+                field.clone(),
+                f64::from(filter.start),
+                f64::from(filter.end),
+            )),
+            FacetFilter::I16 { field, filter } => Some((
+                field.clone(),
+                f64::from(filter.start),
+                f64::from(filter.end),
+            )),
+            FacetFilter::I32 { field, filter } => Some((
+                field.clone(),
+                f64::from(filter.start),
+                f64::from(filter.end),
+            )),
+            FacetFilter::I64 { field, filter } => {
+                match (exact_f64_i64(filter.start), exact_f64_i64(filter.end)) {
+                    (Some(low), Some(high)) => Some((field.clone(), low, high)),
+                    _ => None,
+                }
+            }
+            FacetFilter::Timestamp { field, filter } => {
+                match (exact_f64_i64(filter.start), exact_f64_i64(filter.end)) {
+                    (Some(low), Some(high)) => Some((field.clone(), low, high)),
+                    _ => None,
+                }
+            }
+            FacetFilter::F32 { field, filter } => Some((
+                field.clone(),
+                f64::from(filter.start),
+                f64::from(filter.end),
+            )),
+            FacetFilter::F64 { field, filter } => Some((field.clone(), filter.start, filter.end)),
+            _ => None,
+        };
+        if let Some(range) = range {
+            return Some(range);
+        }
+    }
+    None
+}
+
+/// Query shape the planner may use to skip a shard.
+///
+/// Count, an empty query, a non-selective sort, a `NOT`, a hybrid or vector query, and a
+/// mixed operator query do not prove a miss. A vector query carries no medoid threshold,
+/// so a summary without a medoid bound is not a miss. `AND`, `OR`, and phrase skip only
+/// from a stable bloom. A single numeric range is used when the query has no terms.
+fn manifest_query(
+    result_type: &ResultType,
+    search_mode: &SearchMode,
+    terms: &[(String, QueryType)],
+    query_type_default: &QueryType,
+    facet_filter: &[FacetFilter],
+    result_sort: &[ResultSort],
+) -> ManifestQuery {
+    if *result_type == ResultType::Count {
+        return ManifestQuery::Count;
+    }
+    if result_sort
+        .iter()
+        .any(|sort| sort.field != "_score" && sort.field != "_id")
+    {
+        return ManifestQuery::NonSelectiveSort;
+    }
+    if matches!(
+        search_mode,
+        SearchMode::Vector { .. } | SearchMode::Hybrid { .. }
+    ) {
+        return ManifestQuery::Vector {
+            medoid_distance: 0.0,
+            worst_topk: f32::MAX,
+        };
+    }
+    let positive: Vec<String> = terms
+        .iter()
+        .filter(|(_, op)| *op != QueryType::Not)
+        .map(|(term, _)| term.clone())
+        .collect();
+    if terms.iter().any(|(_, op)| *op == QueryType::Not) {
+        return ManifestQuery::NonSelectiveSort;
+    }
+    if positive.is_empty() {
+        if let Some((field, low, high)) = first_numeric_range(facet_filter) {
+            return ManifestQuery::Range { field, low, high };
+        }
+        return ManifestQuery::Empty;
+    }
+    let ops: Vec<&QueryType> = terms.iter().map(|(_, op)| op).collect();
+    let uniform = ops.iter().all(|op| *op == ops[0]);
+    if !uniform {
+        return ManifestQuery::NonSelectiveSort;
+    }
+    if ops[0] == &QueryType::Intersection {
+        return ManifestQuery::And { terms: positive };
+    }
+    if ops[0] == &QueryType::Phrase {
+        return ManifestQuery::Phrase { terms: positive };
+    }
+    match query_type_default {
+        QueryType::Intersection => ManifestQuery::And { terms: positive },
+        QueryType::Phrase => ManifestQuery::Phrase { terms: positive },
+        QueryType::Union | QueryType::Not => ManifestQuery::Or { terms: positive },
+    }
+}
+
+/// `include_uncommitted` selects the active. A committed search may use a caught-up backup.
+fn planned_include_uncommitted(include_uncommitted: bool, source: FanoutSource) -> bool {
+    include_uncommitted && source == FanoutSource::Active
+}
+
+/// Active and standalone answer `include_uncommitted`. A backup never does,
+/// including when replay left `shard.uncommitted` set.
+pub(crate) fn answers_uncommitted(shard: &Shard) -> bool {
+    shard.replication.shard_role(shard.index_config.id as usize) != IndexRole::Backup
+}
+
 /// Search the index using a [`SearchRequest`].
 #[allow(async_fn_in_trait)]
 pub trait Search {
@@ -1323,22 +1496,22 @@ pub trait Search {
     /// use seekstorm::prelude::*;
     /// let index_arc = open_index(Path::new("C:/index/")).await.unwrap();
     /// // struct update syntax
-    /// let res = index_arc.search(SearchRequest {
+    /// let _res = index_arc.search(SearchRequest {
     ///     query_string: "rust",
     ///     include_uncommitted: true,
     ///     return_documents: Some(Default::default()),
     ///     ..Default::default()
     /// }).await;
     /// // builder
-    /// let res = index_arc.search(SearchRequest::new("rust").length(20)).await;
+    /// let _res = index_arc.search(SearchRequest::new("rust").length(20)).await;
     /// // query operators within the query string (phrase + intersection)
-    /// let res = index_arc.search(SearchRequest::new("+\"the who\" +uk")).await;
+    /// let _res = index_arc.search(SearchRequest::new("+\"the who\" +uk")).await;
     /// // explicit default query type
-    /// let res = index_arc.search(
+    /// let _res = index_arc.search(
     ///     SearchRequest::new("red apple").query_type_default(QueryType::Intersection)
     /// ).await;
     /// // hybrid lexical + vector search
-    /// let res = index_arc.search(
+    /// let _res = index_arc.search(
     ///     SearchRequest::new("rust")
     ///         .query_vector(vec![0.1, 0.2, 0.3])
     ///         .search_mode(SearchMode::Hybrid {
@@ -1618,11 +1791,63 @@ impl Search for IndexArc {
             return result_object;
         }
 
+        let query_terms = if query_string.is_empty() || index_ref.shard_vec.is_empty() {
+            Vec::new()
+        } else {
+            let shard = index_ref.shard_vec[0].read().await;
+            tokenizer_lite(&query_string, &index_ref.index_config.tokenizer, &shard)
+        };
+        let manifest = manifest_query(
+            &result_type,
+            &search_mode,
+            &query_terms,
+            &query_type_default,
+            &facet_filter,
+            &result_sort,
+        );
+        let mut candidates = Vec::with_capacity(index_ref.shard_vec.len());
+        let mut blooms = Vec::with_capacity(index_ref.shard_vec.len());
+        for shard in &index_ref.shard_vec {
+            let shard_ref = shard.read().await;
+            let shard_id = shard_ref.index_config.id as usize;
+            let role = shard_ref.replication.shard_role(shard_id);
+            let local_backup_seq = if role == IndexRole::Backup {
+                Some(shard_ref.replication.last_commit_seq(shard_id))
+            } else {
+                None
+            };
+            let path = shard_ref.index_path_string.clone();
+            drop(shard_ref);
+            let generation = stable_generation(&path);
+            let bloom = match &generation {
+                Some(generation) => decode_bloom(generation),
+                None => Arc::from(Vec::<u8>::new().into_boxed_slice()),
+            };
+            candidates.push(ShardCandidate {
+                shard_id,
+                generation,
+                local_backup_seq,
+                active_local: role != IndexRole::Backup,
+            });
+            blooms.push(bloom);
+        }
+        let has_summary = blooms.iter().any(|bloom| !bloom.is_empty());
+        let plan = if has_summary {
+            plan_from_cache(&candidates, &blooms, &manifest, include_uncommitted)
+        } else {
+            plan_fanout(&candidates, &manifest, include_uncommitted)
+        };
+        let mut selected: AHashMap<usize, FanoutSource> = AHashMap::with_capacity(plan.calls.len());
+        for (shard_id, source) in plan.calls {
+            selected.insert(shard_id, source);
+        }
+
         if enable_empty_query
             && query_string.is_empty()
             && query_vector.is_none()
             && query_facets.is_empty()
             && facet_filter.is_empty()
+            && plan.skipped.is_empty()
             && (result_sort.is_empty()
                 || (result_sort.len() == 1
                     && (result_sort.first().unwrap().field == "_id"
@@ -1640,21 +1865,26 @@ impl Search for IndexArc {
         }
 
         if index_ref.shard_number == 1 && matches!(search_mode, SearchMode::Lexical) {
-            let mut result_object = index_ref.shard_vec[0]
-                .search_lexical_shard(
-                    query_string.clone(),
-                    query_type_default,
-                    enable_empty_query,
-                    offset,
-                    length,
-                    result_type,
-                    include_uncommitted,
-                    field_filter,
-                    query_facets,
-                    facet_filter,
-                    result_sort,
-                )
-                .await;
+            let shard_id = index_ref.shard_vec[0].read().await.index_config.id as usize;
+            let mut result_object = if let Some(source) = selected.get(&shard_id).copied() {
+                index_ref.shard_vec[0]
+                    .search_lexical_shard(
+                        query_string.clone(),
+                        query_type_default,
+                        enable_empty_query,
+                        offset,
+                        length,
+                        result_type,
+                        planned_include_uncommitted(include_uncommitted, source),
+                        field_filter,
+                        query_facets,
+                        facet_filter,
+                        result_sort,
+                    )
+                    .await
+            } else {
+                SearchResult::default()
+            };
             result_object.original_query = original_query;
             result_object.query = query_string.clone();
             if let Some(suggestions) = suggestions.as_ref() {
@@ -1857,6 +2087,10 @@ impl Search for IndexArc {
             let facet_filter_clone = facet_filter.clone();
             let result_sort_clone = result_sort.clone();
             let shard_id = shard.read().await.index_config.id;
+            let Some(source) = selected.get(&(shard_id as usize)).copied() else {
+                continue;
+            };
+            let shard_uncommitted = planned_include_uncommitted(include_uncommitted, source);
 
             result_object_list.push(INDEX_RUNTIME.handle().spawn(async move {
                 match search_mode_clone {
@@ -1869,7 +2103,7 @@ impl Search for IndexArc {
                                 0,
                                 offset + length,
                                 result_type_clone,
-                                include_uncommitted,
+                                shard_uncommitted,
                                 field_filter_clone,
                                 query_facets_clone,
                                 facet_filter_clone,
@@ -1894,7 +2128,7 @@ impl Search for IndexArc {
                                 query_vector_clone,
                                 offset + length,
                                 result_type_clone,
-                                include_uncommitted,
+                                shard_uncommitted,
                                 similarity_threshold,
                                 cluster_search,
                                 field_filter_clone,
@@ -1922,7 +2156,7 @@ impl Search for IndexArc {
                                 0,
                                 offset + length,
                                 result_type_clone.clone(),
-                                include_uncommitted,
+                                shard_uncommitted,
                                 field_filter_clone.clone(),
                                 query_facets_clone.clone(),
                                 facet_filter_clone.clone(),
@@ -1941,7 +2175,7 @@ impl Search for IndexArc {
                                 query_vector_clone,
                                 offset + length,
                                 result_type_clone,
-                                include_uncommitted,
+                                shard_uncommitted,
                                 similarity_threshold,
                                 ann_mode,
                                 field_filter_clone,
@@ -3406,6 +3640,7 @@ impl SearchLexicalShard for ShardArc {
         if !shard_ref.is_lexical_indexing {
             return result_object;
         }
+        let include_uncommitted = include_uncommitted && answers_uncommitted(&shard_ref);
 
         let mut query_type_mut = query_type_default;
         let facet_cap = if shard_ref.shard_number == 1 {
