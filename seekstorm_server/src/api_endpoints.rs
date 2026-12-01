@@ -22,9 +22,10 @@ use seekstorm::{
     },
     ingest::IndexPdfBytes,
     iterator::{GetIterator, IteratorResult},
-    search::{QueryRewriting, ResultType, Search, SearchRequest, SearchResult},
+    search::{QueryRewriting, ResultType, SearchRequest, SearchResult},
 };
 
+use crate::swarm::ServerSearch;
 use crate::{VERSION, http_server::calculate_hash};
 
 const APIKEY_PATH: &str = "apikey.json";
@@ -1307,7 +1308,7 @@ pub(crate) async fn query_index_api(
 ) -> SearchResult {
     let start_time = Instant::now();
 
-    let result_object = index_arc.search(search_request).await;
+    let result_object = index_arc.search_swarm(search_request).await;
 
     let elapsed_time = start_time.elapsed().as_nanos();
 

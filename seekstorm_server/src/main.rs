@@ -26,6 +26,8 @@ mod multi_tenancy;
 #[doc(hidden)]
 mod server;
 #[doc(hidden)]
+mod swarm;
+#[doc(hidden)]
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[doc(hidden)]
 #[tokio::main]

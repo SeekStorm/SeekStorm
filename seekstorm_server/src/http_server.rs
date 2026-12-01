@@ -32,8 +32,7 @@ use seekstorm::index::{
     GetDocumentRequest, GetIteratorRequest, Synonym,
 };
 use seekstorm::search::{
-    DocumentOption, QueryRewriting, QueryType, QueryVector, ResultType, Search, SearchMode,
-    SearchRequest,
+    DocumentOption, QueryRewriting, QueryType, QueryVector, ResultType, SearchMode, SearchRequest,
 };
 
 use seekstorm::vector_similarity::AnnMode;
@@ -62,6 +61,7 @@ use crate::api_endpoints::{
 };
 use crate::api_endpoints::{index_document_api, query_index_api_get, query_index_api_post};
 use crate::multi_tenancy::get_apikey_hash;
+use crate::swarm::ServerSearch;
 use crate::{MASTER_KEY_SECRET, VERSION};
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
@@ -278,7 +278,7 @@ pub(crate) async fn http_request_handler(
             let index_arc_clone = index_arc.clone();
 
             let search_result = index_arc_clone
-                .search(SearchRequest {
+                .search_swarm(SearchRequest {
                     query_string: "",
                     query_vector: Some(QueryVector::VecF32(query_vector)),
                     query_type_default: QueryType::Intersection,
