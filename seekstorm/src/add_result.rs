@@ -459,12 +459,12 @@ pub(crate) fn is_facet_filter(index: &Shard, facet_filter: &[FilterSparse], doci
                 }
             }
 
-            FilterSparse::Point(point, distance_range, unit, range) => {
+            FilterSparse::Point(point, distance_range, unit, ranges) => {
                 let morton_code = read_u64(
                     &index.facets_file_mmap,
                     (index.facets_size_sum * docid) + facet.offset,
                 );
-                if range.contains(&morton_code) {
+                if ranges.iter().any(|range| range.contains(&morton_code)) {
                     if !distance_range.contains(&euclidian_distance(
                         point,
                         &decode_morton_2_d(morton_code),

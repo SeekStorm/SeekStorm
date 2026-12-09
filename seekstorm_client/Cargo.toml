@@ -1,6 +1,6 @@
 [package]
 name = "seekstorm_client_rs"
-version = "5.3.0"
+version = "5.3.1"
 authors = ["Wolf Garbe <wolf.garbe@seekstorm.com>"]
 license = "Apache-2.0"
 categories = ["database-implementations", "data-structures"]
@@ -19,13 +19,13 @@ path = "src/lib.rs"
 [dependencies]
 base64 = "0.23.1"
 reqwest = { version = "0.13.5", features = ["json"] }
-seekstorm =  { version = "5.3.0", path = "../seekstorm", default-features = false , features = ["zh", "vb"] }
-serde_json = "1.0.154"
+seekstorm =  { version = "5.3.1", path = "../seekstorm", default-features = false , features = ["zh", "vb"] }
+serde_json = "1.0.157"
 tokio = "1.54.1"
 
 [dev-dependencies]
 tokio-test = "0.4.6"
-jiff = "1.0.3"
+jiff = "1.1.1"
 
 [lints]
 workspace = true

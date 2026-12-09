@@ -20,14 +20,9 @@ fn encode_morton_64_bit(x: u32) -> u64 {
     x
 }
 
-/// encode 2D-coordinate (lat/lon) into 64-bit Morton code
-/// This method is lossy/quantized as two f64 coordinate values are mapped to a single u64 Morton code!
-/// The z-value of a point in multidimensions is simply calculated by interleaving the binary representations of its coordinate values.
+/// interleave two quantized coordinates (x -> even bits, y -> odd bits) into a 64-bit Morton code
 #[inline]
-pub fn encode_morton_2_d(point: &Point) -> u64 {
-    let x_u32 = ((point[0] * 10_000_000.0) as i32) as u32;
-    let y_u32 = ((point[1] * 10_000_000.0) as i32) as u32;
-
+fn encode_morton_u32(x_u32: u32, y_u32: u32) -> u64 {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         if is_x86_feature_detected!("bmi2") {
@@ -39,6 +34,20 @@ pub fn encode_morton_2_d(point: &Point) -> u64 {
     }
 
     (encode_morton_64_bit(y_u32) << 1) | encode_morton_64_bit(x_u32)
+}
+
+/// encode 2D-coordinate (lat/lon) into 64-bit Morton code
+/// This method is lossy/quantized as two f64 coordinate values are mapped to a single u64 Morton code!
+/// The z-value of a point in multidimensions is simply calculated by interleaving the binary representations of its coordinate values.
+#[inline]
+pub fn encode_morton_2_d(point: &Point) -> u64 {
+    encode_morton_u32(quantize(point[0]), quantize(point[1]))
+}
+
+/// quantize a coordinate to a two's complement fixed point value with 7 decimal digits (monotone, saturating)
+#[inline]
+fn quantize(value: f64) -> u32 {
+    ((value * 10_000_000.0) as i32) as u32
 }
 
 #[inline]
@@ -123,22 +132,102 @@ pub fn euclidian_distance(point1: &Point, point2: &Point, unit: &DistanceUnit) -
     }) * (x * x + y * y).sqrt()
 }
 
-/// Converts a Point and a distance radius into a range of morton_codes for geo search range filtering.
+/// Splits a quantized coordinate interval at zero.
+/// Coordinates are stored as two's complement, so a negative value has a larger u32 (and thus Morton) value than a non-negative one.
+/// Within the negative and within the non-negative half, the order is monotone.
+#[inline]
+fn split_at_zero(lo: i32, hi: i32) -> ([(i32, i32); 2], usize) {
+    let mut parts = [(0, 0); 2];
+    let mut n = 0;
+    if lo < 0 {
+        parts[n] = (lo, hi.min(-1));
+        n += 1;
+    }
+    if hi >= 0 {
+        parts[n] = (lo.max(0), hi);
+        n += 1;
+    }
+    (parts, n)
+}
+
+/// Converts a Point and a distance radius into up to four (inclusive) ranges of morton_codes for geo search range filtering.
 /// The conversion is lossy due to coordinate to Morton code rounding errors and Equirectangular approximation of Euclidian distance.
-pub fn point_distance_to_morton_range(
+/// A bounding box crossing the equator and/or the prime meridian is split at zero into sub-boxes,
+/// because Morton codes are only monotone within one sign quadrant (min corner <= max corner).
+/// A single range min..max would be empty for such boxes. The Morton prefilter is kept for every box.
+pub fn point_distance_to_morton_ranges(
     point: &Point,
     distance: f64,
     unit: &DistanceUnit,
-) -> std::ops::Range<u64> {
+) -> Vec<std::ops::RangeInclusive<u64>> {
     let earth_radius = if *unit == DistanceUnit::Kilometers {
         EARTH_RADIUS_KM
     } else {
         EARTH_RADIUS_MI
     };
+
     let lat_delta = distance / (DEG2RAD * earth_radius);
     let lon_delta = distance / (DEG2RAD * earth_radius * f64::cos(DEG2RAD * point[0]));
-    let morton_min = encode_morton_2_d(&vec![point[0] - lat_delta, point[1] - lon_delta]);
-    let morton_max = encode_morton_2_d(&vec![point[0] + lat_delta, point[1] + lon_delta]);
 
-    morton_min..morton_max
+    let (lat_parts, lat_n) = split_at_zero(
+        quantize(point[0] - lat_delta) as i32,
+        quantize(point[0] + lat_delta) as i32,
+    );
+    let (lon_parts, lon_n) = split_at_zero(
+        quantize(point[1] - lon_delta) as i32,
+        quantize(point[1] + lon_delta) as i32,
+    );
+
+    let mut ranges = Vec::with_capacity(lat_n * lon_n);
+    for &(lat_lo, lat_hi) in &lat_parts[..lat_n] {
+        for &(lon_lo, lon_hi) in &lon_parts[..lon_n] {
+            ranges.push(
+                encode_morton_u32(lat_lo as u32, lon_lo as u32)
+                    ..=encode_morton_u32(lat_hi as u32, lon_hi as u32),
+            );
+        }
+    }
+    ranges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn passes(center: &Point, radius_km: f64, p: &Point) -> bool {
+        let ranges = point_distance_to_morton_ranges(center, radius_km, &DistanceUnit::Kilometers);
+        let code = encode_morton_2_d(p);
+        ranges.iter().any(|r| r.contains(&code))
+    }
+
+    #[test]
+    fn morton_range_boxes_crossing_zero() {
+        // (center lat/lon, radius km): London (prime meridian), Singapore (equator), Quito (equator), Washington (no crossing)
+        for (center, radius) in [
+            (vec![51.5074, -0.1278], 10.0),
+            (vec![1.3521, 103.8198], 160.0),
+            (vec![-0.18, -78.47], 30.0),
+            (vec![38.8951, -77.0364], 10.0),
+        ] {
+            assert!(passes(&center, radius, &center));
+            // points just inside the radius, in all four directions
+            let d = radius * 0.95 / 111.19;
+            let dlon = d / f64::cos(DEG2RAD * center[0]);
+            for p in [
+                vec![center[0] + d, center[1]],
+                vec![center[0] - d, center[1]],
+                vec![center[0], center[1] + dlon],
+                vec![center[0], center[1] - dlon],
+            ] {
+                assert!(euclidian_distance(&center, &p, &DistanceUnit::Kilometers) < radius);
+                assert!(passes(&center, radius, &p));
+            }
+        }
+        // the prefilter still rejects far away points
+        assert!(!passes(
+            &vec![51.5074, -0.1278],
+            10.0,
+            &vec![-33.8688, 151.2093]
+        ));
+    }
 }

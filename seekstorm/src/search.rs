@@ -1,5 +1,5 @@
 use crate::INDEX_RUNTIME;
-use crate::geo_search::{decode_morton_2_d, point_distance_to_morton_range};
+use crate::geo_search::{decode_morton_2_d, point_distance_to_morton_ranges};
 use crate::highlighter::{Highlight, highlighter};
 pub use crate::index::DistanceUnit;
 use crate::index::{
@@ -1261,7 +1261,12 @@ pub(crate) enum FilterSparse {
     F64(Range<f64>),
     String16(Vec<u16>),
     String32(Vec<u32>),
-    Point(Point, Range<f64>, DistanceUnit, Range<u64>),
+    Point(
+        Point,
+        Range<f64>,
+        DistanceUnit,
+        Vec<std::ops::RangeInclusive<u64>>,
+    ),
     #[default]
     None,
 }
@@ -2877,7 +2882,7 @@ pub(crate) fn set_facet_filter_sparse(
                             filter.0.clone(),
                             filter.1.clone(),
                             filter.2.clone(),
-                            point_distance_to_morton_range(&filter.0, filter.1.end, &filter.2),
+                            point_distance_to_morton_ranges(&filter.0, filter.1.end, &filter.2),
                         );
                     }
                 }
