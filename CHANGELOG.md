@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Fixed an issue, where the radius filter returns nothing when its bounding box crosses the equator or the prime meridian.
+- Fixed the bounding box calculation that was was too small for large radii at high latitudes, which could have led to missing results.
 
 ## [5.3.0] - 2026-11-28
 

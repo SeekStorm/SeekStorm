@@ -167,7 +167,17 @@ pub fn point_distance_to_morton_ranges(
     };
 
     let lat_delta = distance / (DEG2RAD * earth_radius);
-    let lon_delta = distance / (DEG2RAD * earth_radius * f64::cos(DEG2RAD * point[0]));
+    // euclidian_distance() scales the longitude difference with cos(mean latitude of both points), not cos(center latitude).
+    // The mean latitude of any point inside the radius deviates by at most lat_delta/2 from the center latitude,
+    // so using the smallest cosine within that band is a rigorous upper bound for the longitude extent of the search circle.
+    // Without it, documents at the east/west edge of large circles at high latitudes fall outside the box (e.g. 500 km at 76°).
+    let max_abs_lat = (point[0].abs() + lat_delta / 2.0).min(90.0);
+    let cos_lat = f64::cos(DEG2RAD * max_abs_lat);
+    let lon_delta = if cos_lat > 1e-12 {
+        distance / (DEG2RAD * earth_radius * cos_lat)
+    } else {
+        f64::INFINITY // at the poles all longitudes are within reach; saturates to the full i32 range
+    };
 
     let (lat_parts, lat_n) = split_at_zero(
         quantize(point[0] - lat_delta) as i32,
@@ -223,6 +233,14 @@ mod tests {
                 assert!(passes(&center, radius, &p));
             }
         }
+
+        // large radius at high latitude: document at the east/west edge, previously outside the box (cos(center) vs cos(mean lat))
+        assert!(passes(
+            &vec![76.42576969404996, 32.68958417983538],
+            500.0,
+            &vec![76.83464994795173, 13.335793714659276]
+        ));
+
         // the prefilter still rejects far away points
         assert!(!passes(
             &vec![51.5074, -0.1278],
