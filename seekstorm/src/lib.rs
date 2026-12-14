@@ -456,6 +456,14 @@ pub static INDEX_RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
         .unwrap()
 });
 
+/// Global spin pool + adaptive policy for indices with `ParallelSearch::Adaptive`,
+/// initialized lazily on first use (so it costs nothing for indices that don't use it).
+/// Configure with [`set_spin_config`] before the first adaptive query.
+pub(crate) static SPIN_GATE: LazyLock<spinpool::SpinGate> =
+    LazyLock::new(spinpool::SpinGate::from_global_config);
+
+pub use spinpool::{SpinConfig, set_spin_config};
+
 pub(crate) mod add_result;
 pub(crate) mod clustering;
 /// Commit moves indexed documents from the intermediate uncompressed data structure in RAM
@@ -486,6 +494,8 @@ pub(crate) mod realtime_search;
 /// The latter enables true realtime search: documents are available for search in exact the same millisecond they are indexed.
 pub mod search;
 pub(crate) mod single;
+/// Global spin pool for low-latency fan-out of a query over the shards (`ParallelSearch::Adaptive`).
+pub(crate) mod spinpool;
 /// Tokenizes text into tokens (words), supports Chinese word segmentation, folds (converts) diacritics, accents, zalgo text, umlaut, bold, italic, full-width UTF-8 characters into their basic representation.
 pub(crate) mod tokenizer;
 pub(crate) mod union;

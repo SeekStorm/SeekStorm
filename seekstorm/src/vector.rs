@@ -1116,24 +1116,6 @@ impl Shard {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-#[allow(async_fn_in_trait)]
-pub(crate) trait SearchVectorShard {
-    async fn search_vector_shard(
-        &self,
-        query_string: String,
-        query_vector: Option<(Embedding, f32, f32, i16, i32)>,
-        length: usize,
-        result_type: ResultType,
-        include_uncommitted: bool,
-        similarity_threshold: Option<f32>,
-        cluster_search: AnnMode,
-        field_filter: Vec<String>,
-        query_facets: Vec<QueryFacet>,
-        facet_filter: Vec<FacetFilter>,
-    ) -> SearchResult;
-}
-
 /// Defines the source of search results, which can be lexical, vector-based, or a hybrid of both.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Default, ToSchema)]
 pub enum ResultSource {
@@ -1218,8 +1200,19 @@ impl Shard {
         }
     }
 }
-impl SearchVectorShard for ShardArc {
-    async fn search_vector_shard(
+/// Embeds the pending (uncommitted) text chunks of the shard, so that they are searchable by vector.
+/// Takes the shard write lock, so it must be called before (and never while) the caller holds a read lock of the shard.
+pub(crate) async fn embed_uncommitted_vectors(shard: &ShardArc) {
+    if !shard.read().await.chunks_string.is_empty() {
+        shard.write().await.embed_vector_shard().await;
+    }
+}
+
+impl Shard {
+    /// Vector search within one shard that is already read-locked by the caller
+    /// (and whose uncommitted chunks were embedded already, see [`embed_uncommitted_vectors`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn search_vector_shard_locked(
         &self,
         query_string: String,
         query_vector: Option<(Embedding, f32, f32, i16, i32)>,
@@ -1232,13 +1225,8 @@ impl SearchVectorShard for ShardArc {
         query_facets: Vec<QueryFacet>,
         facet_filter: Vec<FacetFilter>,
     ) -> SearchResult {
+        let shard_ref = self;
         let mut result_object: SearchResult = Default::default();
-
-        if include_uncommitted && !self.read().await.chunks_string.is_empty() {
-            self.write().await.embed_vector_shard().await;
-        }
-
-        let shard_ref = self.read().await;
         let mut observed_cluster_count = 0;
 
         let enable_empty_query = false;
@@ -1251,7 +1239,7 @@ impl SearchVectorShard for ShardArc {
         let mut search_result = SearchResultObject {
             topk_candidates: MinHeap::new(
                 0,
-                &shard_ref,
+                shard_ref,
                 query_string.is_empty(),
                 &result_sort_index,
             ),
@@ -1259,9 +1247,9 @@ impl SearchVectorShard for ShardArc {
             skip_facet_count: false,
         };
 
-        let facet_filter_sparse = set_facet_filter_sparse(&shard_ref, &facet_filter);
+        let facet_filter_sparse = set_facet_filter_sparse(shard_ref, &facet_filter);
 
-        let _ = set_query_facets(&shard_ref, &mut search_result, &query_facets);
+        let _ = set_query_facets(shard_ref, &mut search_result, &query_facets);
 
         let non_affine = shard_ref.max_vector_value == f32::MIN;
 
@@ -1463,13 +1451,13 @@ impl SearchVectorShard for ShardArc {
                                 || !shard_ref.delete_hashset.contains(&doc_id)
                             {
                                 if !facet_filter.is_empty()
-                                    && is_facet_filter(&shard_ref, &facet_filter_sparse, doc_id)
+                                    && is_facet_filter(shard_ref, &facet_filter_sparse, doc_id)
                                 {
                                     continue;
                                 };
 
                                 if result_type != ResultType::Topk {
-                                    facet_count(&shard_ref, &mut search_result, doc_id);
+                                    facet_count(shard_ref, &mut search_result, doc_id);
                                 }
 
                                 let scale_norm = if enable_scale {
@@ -1567,7 +1555,7 @@ impl SearchVectorShard for ShardArc {
         result_object.observed_cluster_count = observed_cluster_count;
 
         get_query_facets(
-            &shard_ref,
+            shard_ref,
             &mut search_result,
             &query_string,
             enable_empty_query,

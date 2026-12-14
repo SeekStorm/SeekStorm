@@ -624,6 +624,12 @@ In the terminal of Visual Studio Code type:
 cargo build --release
 ```
 
+**Test Coverage**
+
+- Check the test coverage of the SeekStorm library with:
+  - `cargo install cargo-llvm-cov`
+  - `cargo llvm-cov -p seekstorm`
+
 **Get Wikipedia corpus**
 
 Preprocessed English Wikipedia corpus (5,032,105 documents, 8,28 GB decompressed). 

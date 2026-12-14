@@ -18,6 +18,7 @@
 
 use num_format::Locale;
 use num_format::ToFormattedString;
+use rand::{self, RngExt, rng};
 use seekstorm::prelude::*;
 use std::error::Error;
 use std::fs::File;
@@ -26,9 +27,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Mutex;
 
-use rand::{self, RngExt, rng};
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Implements percentile, mean, median and maximum metrics for latency.
 ///
 /// A 99th percentile latency of X milliseconds means that 99% of the latencies are below X
@@ -143,7 +146,7 @@ pub struct QueryObject {
     pub tags: Vec<String>,
 }
 
-const SAMPLE_COUNT: usize = 5;
+const SAMPLE_COUNT: usize = 10; //100;
 
 struct ResultEntry {
     query_index: usize,
@@ -201,6 +204,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                     | NgramSet::NgramFR as u8
                     | NgramSet::NgramRF as u8
                     | NgramSet::NgramFFF as u8,
+                parallel_search: ParallelSearch::Adaptive, //ParallelSearch::Tokio,
                 ..Default::default()
             };
 
@@ -219,14 +223,19 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     };
 
     println!(
-        "Indexed documents: {}, Segment number bits: {}",
+        "Indexed documents: {}, Segment number bits: {} parallel search: {} shard count: {}",
         index_arc
             .read()
             .await
             .indexed_doc_count()
             .await
             .to_formatted_string(&Locale::en),
-        index_arc.read().await.index_config.segment_number_bits
+        index_arc.read().await.index_config.segment_number_bits,
+        match index_arc.read().await.index_config.parallel_search {
+            ParallelSearch::Tokio => "Tokio",
+            ParallelSearch::Adaptive => "Adaptive",
+        },
+        index_arc.read().await.shard_count().await,
     );
 
     // benchmark parameters
@@ -234,7 +243,6 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let cool_time = Duration::from_secs(10);
     let result_length = 10usize;
     let search_mode = SearchMode::Lexical;
-    let thread_number = 1;
 
     // import queries from file
 
@@ -275,14 +283,29 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     // query and result_type loops
 
     let query_count = query_vec.len() as i64;
-    let permits = Arc::new(Semaphore::new(thread_number));
-
     let result_list: Vec<ResultEntry> = Vec::with_capacity(query_count as usize);
     let result_list_arc = Arc::new(Mutex::new(result_list));
 
-    let query_facets: Vec<QueryFacet> = Vec::new();
-    let facet_filter: Vec<FacetFilter> = Vec::new();
-    let result_sort: Vec<ResultSort> = Vec::new();
+    // warmup phase
+    for (query_index, query) in query_vec.iter().enumerate() {
+        for (result_type_index, result_type) in
+            [ResultType::TopkCount, ResultType::Count, ResultType::Topk]
+                .iter()
+                .enumerate()
+        {
+            let _ = index_arc
+                .search(SearchRequest {
+                    query_string: &query.0,
+                    query_type_default: query.1.clone(),
+                    search_mode: search_mode.clone(),
+                    length: result_length,
+                    result_type: result_type.clone(),
+                    return_documents: None,
+                    ..Default::default()
+                })
+                .await;
+        }
+    }
 
     // only the median of the sample search times is used - throwing away outliers also serves as warmup and reduces incidental execution noise
     for sample_index in 0..SAMPLE_COUNT {
@@ -292,58 +315,39 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                     .iter()
                     .enumerate()
             {
-                let permit_thread = permits.clone().acquire_owned().await.unwrap();
+                let start_time = Instant::now();
 
-                let query_index_clone = query_index;
-                let query_clone = query.clone();
-                let index_arc_clone = index_arc.clone();
-                let result_list_clone = result_list_arc.clone();
-                let result_type_clone = result_type.clone();
-                let result_type_clone2 = result_type.clone();
-                let search_mode_clone = search_mode.clone();
-                let result_length_clone = result_length;
-                let _query_facets_clone = query_facets.clone();
-                let _facet_filter_clone = facet_filter.clone();
-                let _result_sort_clone = result_sort.clone();
+                let result_object = index_arc
+                    .search(SearchRequest {
+                        query_string: &query.0,
+                        query_type_default: query.1.clone(),
+                        search_mode: search_mode.clone(),
+                        length: result_length,
+                        result_type: result_type.clone(),
+                        return_documents: None,
+                        ..Default::default()
+                    })
+                    .await;
 
-                tokio::spawn(async move {
-                    let start_time = Instant::now();
+                let search_time = start_time.elapsed().as_nanos() as i64;
 
-                    let result_object = index_arc_clone
-                        .search(SearchRequest {
-                            query_string: &query_clone.0,
-                            query_type_default: query_clone.1,
-                            search_mode: search_mode_clone,
-                            length: result_length_clone,
-                            result_type: result_type_clone,
-                            return_documents: None,
-                            ..Default::default()
-                        })
-                        .await;
-
-                    let search_time = start_time.elapsed().as_nanos() as i64;
-
-                    // record search time
-                    let mut result_list_mut = result_list_clone.lock().await;
-                    if sample_index == 0 {
-                        result_list_mut.push(ResultEntry {
-                            query_index: query_index_clone,
-                            search_time: [search_time; SAMPLE_COUNT],
-                            result_type: result_type_clone2,
-                            result_count: result_object.count_total,
-                        });
-                    } else {
-                        result_list_mut[query_index * 3 + result_type_index].search_time
-                            [sample_index] = search_time;
-                    }
-                    drop(result_list_mut);
-                    drop(permit_thread);
-                });
+                //### record search time
+                let mut result_list_mut = result_list_arc.lock().await;
+                if sample_index == 0 {
+                    result_list_mut.push(ResultEntry {
+                        query_index: query_index,
+                        search_time: [search_time; SAMPLE_COUNT],
+                        result_type: result_type.clone(),
+                        result_count: result_object.count_total,
+                    });
+                } else {
+                    result_list_mut[query_index * 3 + result_type_index].search_time
+                        [sample_index] = search_time;
+                }
+                drop(result_list_mut);
             }
         }
     }
-
-    let _permit = permits.acquire().await?;
 
     println!("\nBenchmarking finished.");
 
@@ -368,7 +372,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         let read_result_count = usize::from_le_bytes(buffer);
         if read_result_count != result.result_count {
             println!(
-                "Mismatch for query {}  result type {:?}  expected {}, got {}",
+                "Mismatch for query {}  result type {:?}  got {}, expected {}",
                 query_vec[result.query_index].0,
                 result.result_type,
                 result.result_count,
@@ -386,20 +390,26 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         println!("❌ Mismatch found in result count for some queries.");
     }
 
-    // display min, median, and max search times for each query
+    // display min, median, mean, and max search times for each query
     println!("\nDisplaying min, median, and max search times for each query:");
     println!("------------------------------------------------------------");
     for result in result_list.iter() {
         let min_search_time = result.search_time.first().cloned().unwrap_or(0);
         let median_search_time = result.search_time[SAMPLE_COUNT / 2];
+        let mean_search_time = if !result.search_time.is_empty() {
+            result.search_time.iter().sum::<i64>() / result.search_time.len() as i64
+        } else {
+            0
+        };
         let max_search_time = result.search_time.last().cloned().unwrap_or(0);
         println!(
-            "Query: {} Query Type: {:?} Result Type: {:<9} Min: {} µs, Median: {} µs, Max: {} µs, Result Count Total: {}",
+            "Query: {} Query Type: {:?} Result Type: {:<9} Min: {} µs, Median: {} µs, Mean: {} µs, Max: {} µs, Result Count Total: {}",
             query_vec[result.query_index].0,
             query_vec[result.query_index].1,
             format!("{:?}", result.result_type),
             (min_search_time / 1000).to_formatted_string(&Locale::en),
             (median_search_time / 1000).to_formatted_string(&Locale::en),
+            (mean_search_time / 1000).to_formatted_string(&Locale::en),
             (max_search_time / 1000).to_formatted_string(&Locale::en),
             result.result_count.to_formatted_string(&Locale::en)
         );

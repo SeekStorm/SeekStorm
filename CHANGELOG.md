@@ -5,12 +5,62 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [5.3.1] - 2026-12-09
+## [5.4.0] - 2026-12-14
+
+### Added
+
+- perf: improved query and indexing speed by up to 2.67× (167%) by keeping threads hot with a spin pool and using mimalloc as the memory allocator:
+  - MS Windows / 14 cores
+    - `Count`: 2.42× (142%) faster
+    - `TopK`: 1.58× (58%) faster 
+    - `TopkCount`: 1.52× (52%) faster 
+    - Indexing: 2.67× (167%) faster
+  - Linux / WSL 2 / 10 cores
+    - `Count`: 1.72× (72%) faster
+    - `TopK`: 1.43× (43%) faster
+    - `TopkCount`: 1.39× (39%) faster
+    - Indexing: 1.33× (33%) faster
+- **Spin pool for multi-shard query fan-out (`ParallelSearch::Adaptive`)**: lower query latency for indices with multiple shards, for lexical, vector and hybrid search.
+  - A query on a multi-shard index is dispatched to one task per shard. With Tokio, every dispatch and join can require a thread wake-up (~13 µs hot, several 100 µs cold for 14 shards, even with negligible work per shard).
+  - The new global spin pool uses persistent worker threads that busy-poll for a short window after each query and then park. Dispatch and join are plain atomic operations (~0.5 µs for 14 shards, hot). The first shard runs on the calling thread.
+  - **Adaptive** switches automatically per query between the spin pool and Tokio. Queries fall back to Tokio if the pool queue is full (concurrent queries), under sustained overload (cooldown), if a shard is write-locked, if the index has more shards than the pool can run in parallel (physical cores), or if uncommitted text chunks still have to be embedded.
+  - Opt-in per index via the new `IndexConfig::parallel_search` field (`ParallelSearch::Tokio` is the default, with unchanged behavior) and the builder method `IndexConfig::parallel_search()`. The pool is global, shared by all indices, and created on the first adaptive query.
+  - Tunable via `set_spin_config(SpinConfig { spin_window, contention_cooldown, queue_limit })`, called before the first adaptive query. Defaults: 200 µs spin window, 500 ms cooldown, queue limit 3.
+  - The price is CPU time: spinning workers keep up to one core per shard busy for `spin_window` after each query. It pays off when queries follow each other closely (bursts, high query rates, benchmarks), where the workers are still hot, and for sparse queries with a large work per shard (roughly >= 100 µs). Tokio remains the better choice for high query concurrency and for multi-tenant servers with many mostly idle indices.
+
+- **mimalloc is strongly recommended for `ParallelSearch::Adaptive`** (optional for `ParallelSearch::Tokio`).
+  - **What it does:** mimalloc is a general-purpose memory allocator (Microsoft) with per-thread heaps. It replaces the system allocator of the whole process. It is not a SeekStorm feature, and SeekStorm does not set an allocator itself.
+  - **Why Adaptive needs it:** all shard searches of a query start at the same moment on the spin pool threads, and a shard search allocates (result lists, heaps, hash maps). With the Windows system allocator, these simultaneous allocations contend with each other. In our measurements (Windows, 14 shards, 5 M documents, query "the") the median latency of the adaptive path dropped from 119 to 19 µs (Count), from 458 to 25 µs (Topk), and from 691 to 133 µs (TopkCount, before an unrelated fix of the cached-result clone), and was lower than Tokio with mimalloc in all cases. Tokio, whose tasks start staggered, benefits much less (Count 67 → 47 µs, Topk 103 → 83 µs).
+  - **Tokio:** optional. It can reduce latency and allocator overhead, but the gain is moderate and not measured on all platforms. Linux/WSL results with and without mimalloc have not been measured yet, so measure before relying on it there.
+  - **How to add it:** in the `Cargo.toml` of your **binary** (application, server, benchmark; never in a library crate):
+    ```toml
+    [dependencies]
+    mimalloc = "0.1"
+    ```
+    and once at the top level of your application, e.g. in `main.rs`:
+    ```rust
+    #[global_allocator]
+    static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+    ```
+  - **Notes:** a program can have only one global allocator, so a library must not set it. mimalloc compiles C code, so a C compiler is needed (MSVC on Windows, gcc/clang on Linux). It releases memory to the operating system differently than the system allocator, so observe the RSS of long-running servers.
+
+### Changed
+
+- `IndexConfig` has a new public field `parallel_search`. Code that constructs `IndexConfig` with a struct literal needs to add `parallel_search: Default::default()` or `..Default::default()`.
+- Lexical and vector search of a single shard now share one code path for the Tokio and the spin pool fan-out (`search_shard_locked`).
+
+### Improved
+
+- Integrated benchmark improved.
+- Test coverage of the SeekStorm library significantly improved. Check the test coverage with:
+  - `cargo install cargo-llvm-cov`
+  - `cargo llvm-cov -p seekstorm`
 
 ### Fixed
 
-- Fixed an issue, where the radius filter returns nothing when its bounding box crosses the equator or the prime meridian.
-- Fixed the bounding box calculation that was was too small for large radii at high latitudes, which could have led to missing results.
+- Geo-search
+  - Fixed an issue, where the radius filter returns nothing when its bounding box crosses the equator or the prime meridian.
+  - Fixed the bounding box calculation that was was too small for large radii at high latitudes, which could have led to missing results.
 
 ## [5.3.0] - 2026-11-28
 

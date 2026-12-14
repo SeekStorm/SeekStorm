@@ -1294,6 +1294,44 @@ impl fmt::Display for Clustering {
     }
 }
 
+/// How the shards of an index are searched in parallel for a query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default, ToSchema)]
+pub enum ParallelSearch {
+    /// The per-shard searches run as Tokio tasks on the global `INDEX_RUNTIME` (default).
+    /// **Best throughput** for many concurrent queries, lowest CPU consumption when idle.
+    #[default]
+    Tokio,
+    /// Switches automatically between a global spin pool and Tokio, for **minimal query latency**:
+    /// persistent worker threads busy-poll for new queries (see [`SpinConfig`](crate::SpinConfig)),
+    /// which avoids the thread wake-up latency of Tokio (~15 µs hot, several 100 µs cold for 14 shards).
+    /// Queries run on the spin pool while they arrive one at a time or overlap only briefly;
+    /// when the pool is saturated by concurrent queries, or shards are write-locked, or the
+    /// query is not a lexical search, they run on Tokio like [`ParallelSearch::Tokio`].
+    /// The price is CPU time: spinning workers keep up to one core per shard busy
+    /// for [`SpinConfig::spin_window`](crate::SpinConfig::spin_window) after each query.
+    /// Pays off whenever the workers are still hot (spinning) when the next query arrives, i.e. for
+    /// queries that follow each other closely (benchmarks, bursts, high query rates), even for negligible
+    /// work per shard, because the thread wake-up per shard is avoided (14 shards, 0 µs work, back-to-back:
+    /// ~0.5 µs instead of ~13 µs hot / several 100 µs cold). For sparse queries (the workers have already
+    /// parked again) it pays off only if the work per shard is large enough (roughly >= 100 µs), or with
+    /// a spin window larger than the gap between queries, at the cost of CPU time.
+    /// Needs a machine with spare cores, e.g. benchmarks and latency-critical single-tenant deployments.
+    ///
+    /// &#x26A0; **Strongly recommended: use a scalable memory allocator such as
+    /// [mimalloc](https://crates.io/crates/mimalloc) in the application binary.**
+    /// All shard searches of a query start simultaneously on the pool threads and allocate
+    /// heavily; with the default allocator (measured on Windows) these simultaneous allocations
+    /// contend with each other and can make `Adaptive` several times slower than `Tokio`.
+    /// With mimalloc, `Adaptive` was faster than `Tokio` in all measured cases.
+    /// SeekStorm does not set a global allocator itself: add `mimalloc = "0.1"` to the `Cargo.toml`
+    /// of your binary and
+    /// `#[global_allocator] static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;`
+    /// at the top level of your `main.rs`.
+    ///
+    /// The pool is shared by all indices of the process; it is created on the first adaptive query.
+    Adaptive,
+}
+
 /// Specifies LexicalSimilarity, TokenizerType and AccessType when creating an new index
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 pub struct IndexConfig {
@@ -1418,6 +1456,11 @@ pub struct IndexConfig {
     #[schema(ignore)]
     #[serde(default = "segment_number_bits_default")]
     pub segment_number_bits: usize,
+
+    /// How the shards are searched in parallel for a query: Tokio (default, best throughput for concurrent queries)
+    /// or Adaptive (switches automatically between a global spin pool and Tokio, for minimal latency at the cost of CPU time).
+    #[serde(default)]
+    pub parallel_search: ParallelSearch,
 }
 
 impl Default for IndexConfig {
@@ -1438,6 +1481,7 @@ impl Default for IndexConfig {
             clustering: Clustering::None,
             inference: Inference::None,
             segment_number_bits: segment_number_bits_default(),
+            parallel_search: ParallelSearch::default(),
         }
     }
 }
@@ -1552,6 +1596,13 @@ impl IndexConfig {
     #[must_use]
     pub fn segment_number_bits(mut self, segment_number_bits: usize) -> Self {
         self.segment_number_bits = segment_number_bits;
+        self
+    }
+
+    /// How the shards are searched in parallel for a query: Tokio (default) or Adaptive.
+    #[must_use]
+    pub fn parallel_search(mut self, parallel_search: ParallelSearch) -> Self {
+        self.parallel_search = parallel_search;
         self
     }
 }

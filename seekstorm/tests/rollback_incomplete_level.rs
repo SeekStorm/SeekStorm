@@ -57,6 +57,7 @@ fn index_config() -> IndexConfig {
         clustering: Clustering::None,
         inference: Inference::None,
         segment_number_bits: 10,
+        parallel_search: Default::default(),
     }
 }
 

@@ -2,14 +2,7 @@
 # will have compiled files and executables
 debug/
 target/
-seekstorm/tests/index_test/
-seekstorm/tests/index_facet_test/
-seekstorm/tests/index_delete_*/
-seekstorm/tests/index_get_*/
-seekstorm/tests/index_scan32_*/
-seekstorm/tests/index_union_*/
-seekstorm/tests/index_delete_union*/
-seekstorm/tests/index_docid3_*/
+seekstorm/tests/index_*/
 seekstorm/benches/test_data/benchmark_index/
 seekstorm/benches/test_data/wiki-articles.json
 .vscode/

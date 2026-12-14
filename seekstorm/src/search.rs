@@ -1,10 +1,9 @@
-use crate::INDEX_RUNTIME;
 use crate::geo_search::{decode_morton_2_d, point_distance_to_morton_ranges};
 use crate::highlighter::{Highlight, highlighter};
 pub use crate::index::DistanceUnit;
 use crate::index::{
     DOCUMENT_LENGTH_COMPRESSION, DistanceField, Document, Facet, FieldType, IS_SYSTEM_LE,
-    NgramType, ResultFacet, Shard, ShardArc,
+    NgramType, ParallelSearch, ResultFacet, Shard, ShardArc,
 };
 use crate::iterator::{search_iterator_index, search_iterator_shard};
 use crate::min_heap::{Result, result_ordering_root};
@@ -17,12 +16,14 @@ use crate::utils::{
 #[cfg(feature = "vb")]
 use crate::vector::ResultSource;
 use crate::vector::{
-    Embedding, Inference, Precision, Quantization, SearchVectorShard, embedding_from_bytes_be,
+    Embedding, Inference, Precision, Quantization, embed_uncommitted_vectors,
+    embedding_from_bytes_be,
 };
 use crate::vector_similarity::{
     AnnMode, QuantizedVector, VectorSimilarity, normalize_f32, normalize_f32_simd,
     quantize_f32_to_i8, quantize_f32_to_i8_simd,
 };
+use crate::{INDEX_RUNTIME, SPIN_GATE};
 use crate::{
     index::{
         AccessType, BlockObjectIndex, DUMMY_VEC, DUMMY_VEC_8, Index, IndexArc, LexicalSimilarity,
@@ -1850,7 +1851,33 @@ impl Search for IndexArc {
             None
         };
 
-        for shard in index_ref.shard_vec.iter() {
+        let spin_results = if index_ref.index_config.parallel_search == ParallelSearch::Adaptive {
+            search_shards_spin(
+                &index_ref,
+                &search_mode,
+                &query_string,
+                &query_vector,
+                &query_type_default,
+                enable_empty_query,
+                offset + length,
+                &result_type,
+                include_uncommitted,
+                &field_filter,
+                &query_facets,
+                &facet_filter,
+                &result_sort,
+                aggregate_results,
+                shard_number,
+            )
+        } else {
+            None
+        };
+
+        for shard in index_ref
+            .shard_vec
+            .iter()
+            .filter(|_| spin_results.is_none())
+        {
             let query_string_clone = query_string.clone();
             let query_vector_clone = query_vector.clone();
             let shard_clone = shard.clone();
@@ -1861,108 +1888,30 @@ impl Search for IndexArc {
             let query_facets_clone = query_facets.clone();
             let facet_filter_clone = facet_filter.clone();
             let result_sort_clone = result_sort.clone();
-            let shard_id = shard.read().await.index_config.id;
 
             result_object_list.push(INDEX_RUNTIME.handle().spawn(async move {
-                match search_mode_clone {
-                    SearchMode::Lexical => {
-                        let mut rlo_lexical = shard_clone
-                            .search_lexical_shard(
-                                query_string_clone,
-                                query_type_clone,
-                                enable_empty_query,
-                                0,
-                                offset + length,
-                                result_type_clone,
-                                include_uncommitted,
-                                field_filter_clone,
-                                query_facets_clone,
-                                facet_filter_clone,
-                                result_sort_clone,
-                            )
-                            .await;
-
-                        if aggregate_results {
-                            for result in rlo_lexical.results.iter_mut() {
-                                result.doc_id = (result.doc_id * shard_number) + shard_id as usize;
-                            }
-                        }
-                        (Some(rlo_lexical), None)
-                    }
-                    SearchMode::Vector {
-                        similarity_threshold,
-                        ann_mode: cluster_search,
-                    } => {
-                        let mut rlo_vector = shard_clone
-                            .search_vector_shard(
-                                query_string_clone,
-                                query_vector_clone,
-                                offset + length,
-                                result_type_clone,
-                                include_uncommitted,
-                                similarity_threshold,
-                                cluster_search,
-                                field_filter_clone,
-                                query_facets_clone,
-                                facet_filter_clone,
-                            )
-                            .await;
-
-                        if aggregate_results {
-                            for result in rlo_vector.results.iter_mut() {
-                                result.doc_id = (result.doc_id * shard_number) + shard_id as usize;
-                            }
-                        }
-                        (None, Some(rlo_vector))
-                    }
-                    SearchMode::Hybrid {
-                        similarity_threshold,
-                        ann_mode,
-                    } => {
-                        let mut rlo_lexical = shard_clone
-                            .search_lexical_shard(
-                                query_string_clone.clone(),
-                                query_type_clone,
-                                enable_empty_query,
-                                0,
-                                offset + length,
-                                result_type_clone.clone(),
-                                include_uncommitted,
-                                field_filter_clone.clone(),
-                                query_facets_clone.clone(),
-                                facet_filter_clone.clone(),
-                                result_sort_clone,
-                            )
-                            .await;
-
-                        if aggregate_results {
-                            for result in rlo_lexical.results.iter_mut() {
-                                result.doc_id = (result.doc_id * shard_number) + shard_id as usize;
-                            }
-                        }
-                        let mut rlo_vector = shard_clone
-                            .search_vector_shard(
-                                query_string_clone,
-                                query_vector_clone,
-                                offset + length,
-                                result_type_clone,
-                                include_uncommitted,
-                                similarity_threshold,
-                                ann_mode,
-                                field_filter_clone,
-                                query_facets_clone,
-                                facet_filter_clone,
-                            )
-                            .await;
-
-                        if aggregate_results {
-                            for result in rlo_vector.results.iter_mut() {
-                                result.doc_id = (result.doc_id * shard_number) + shard_id as usize;
-                            }
-                        }
-                        (Some(rlo_lexical), Some(rlo_vector))
-                    }
+                if include_uncommitted && !matches!(search_mode_clone, SearchMode::Lexical) {
+                    embed_uncommitted_vectors(&shard_clone).await;
                 }
+                let shard_ref = shard_clone.read().await;
+                search_shard_locked(
+                    &shard_ref,
+                    &search_mode_clone,
+                    query_string_clone,
+                    query_vector_clone,
+                    query_type_clone,
+                    enable_empty_query,
+                    offset + length,
+                    result_type_clone,
+                    include_uncommitted,
+                    field_filter_clone,
+                    query_facets_clone,
+                    facet_filter_clone,
+                    result_sort_clone,
+                    aggregate_results,
+                    shard_number,
+                )
+                .await
             }));
         }
 
@@ -2096,9 +2045,18 @@ impl Search for IndexArc {
         let mut result_object_results_lexical: Vec<Result> = Vec::new();
         let mut result_object_results_vector: Vec<Result> = Vec::new();
 
-        for result_object_shard in result_object_list {
-            let mut rlo_shard_hybrid_options = result_object_shard.await.unwrap();
+        let shard_results: Vec<(Option<SearchResult>, Option<SearchResult>)> = match spin_results {
+            Some(spin_results) => spin_results,
+            None => {
+                let mut shard_results = Vec::with_capacity(result_object_list.len());
+                for result_object_shard in result_object_list {
+                    shard_results.push(result_object_shard.await.unwrap());
+                }
+                shard_results
+            }
+        };
 
+        for mut rlo_shard_hybrid_options in shard_results {
             match search_mode {
                 SearchMode::Lexical => {
                     let rlo_shard_lexical = rlo_shard_hybrid_options.0.as_mut().unwrap();
@@ -3406,8 +3364,44 @@ impl SearchLexicalShard for ShardArc {
         facet_filter: Vec<FacetFilter>,
         result_sort: Vec<ResultSort>,
     ) -> SearchResult {
-        let mut result_object: SearchResult = Default::default();
         let shard_ref = self.read().await;
+        shard_ref
+            .search_lexical_shard_locked(
+                query_string,
+                query_type_default,
+                enable_empty_query,
+                offset,
+                length,
+                result_type,
+                include_uncommitted,
+                field_filter,
+                query_facets,
+                facet_filter,
+                result_sort,
+            )
+            .await
+    }
+}
+
+impl Shard {
+    /// Lexical search within one shard that is already read-locked by the caller.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn search_lexical_shard_locked(
+        &self,
+        query_string: String,
+        query_type_default: QueryType,
+        enable_empty_query: bool,
+        offset: usize,
+        length: usize,
+        result_type: ResultType,
+        include_uncommitted: bool,
+        field_filter: Vec<String>,
+        query_facets: Vec<QueryFacet>,
+        facet_filter: Vec<FacetFilter>,
+        result_sort: Vec<ResultSort>,
+    ) -> SearchResult {
+        let shard_ref = self;
+        let mut result_object: SearchResult = Default::default();
         if !shard_ref.is_lexical_indexing {
             return result_object;
         }
@@ -3482,7 +3476,7 @@ impl SearchLexicalShard for ShardArc {
         let mut search_result = SearchResultObject {
             topk_candidates: MinHeap::new(
                 heap_size,
-                &shard_ref,
+                shard_ref,
                 query_string.is_empty(),
                 &result_sort_index,
             ),
@@ -3490,9 +3484,9 @@ impl SearchLexicalShard for ShardArc {
             skip_facet_count: false,
         };
 
-        let facet_filter_sparse = set_facet_filter_sparse(&shard_ref, &facet_filter);
+        let facet_filter_sparse = set_facet_filter_sparse(shard_ref, &facet_filter);
 
-        let is_range_facet = set_query_facets(&shard_ref, &mut search_result, &query_facets);
+        let is_range_facet = set_query_facets(shard_ref, &mut search_result, &query_facets);
 
         let result_count_arc = Arc::new(AtomicUsize::new(0));
         let result_count_uncommitted_arc = Arc::new(AtomicUsize::new(0));
@@ -3502,7 +3496,7 @@ impl SearchLexicalShard for ShardArc {
             let mut non_unique_terms: Vec<NonUniqueTermObject> = Vec::new();
             let mut nonunique_terms_count = 0u32;
             tokenizer(
-                &shard_ref,
+                shard_ref,
                 &query_string,
                 &mut unique_terms,
                 &mut non_unique_terms,
@@ -3569,7 +3563,7 @@ impl SearchLexicalShard for ShardArc {
                         let found_plo = if shard_ref.index_config.access_type == AccessType::Mmap {
                             let posting_list_object_index_option = decode_posting_list_object(
                                 &shard_ref.segments_index[key0 as usize],
-                                &shard_ref,
+                                shard_ref,
                                 key_hash,
                                 false,
                             );
@@ -3647,7 +3641,7 @@ impl SearchLexicalShard for ShardArc {
                                         let posting_list_object_index_option =
                                             decode_posting_list_object(
                                                 &shard_ref.segments_index[key0 as usize],
-                                                &shard_ref,
+                                                shard_ref,
                                                 key_hash,
                                                 true,
                                             );
@@ -3858,7 +3852,7 @@ impl SearchLexicalShard for ShardArc {
             if query_list_len == 0 {
                 if enable_empty_query && query_string.is_empty() {
                     search_iterator_shard(
-                        &shard_ref,
+                        shard_ref,
                         result_type,
                         include_uncommitted,
                         &result_count_arc,
@@ -3888,6 +3882,7 @@ impl SearchLexicalShard for ShardArc {
                     result_object.count = stopword_result_object.count;
                     result_object.count_total = stopword_result_object.count_total;
                     if result_type != ResultType::Count {
+                        /*
                         result_object
                             .results
                             .clone_from(&stopword_result_object.results);
@@ -3897,6 +3892,12 @@ impl SearchLexicalShard for ShardArc {
                         if length < 1000 {
                             result_object.results.truncate(length);
                         }
+                        */
+
+                        result_object.results = stopword_result_object.results[offset
+                            .min(stopword_result_object.results.len())
+                            ..(offset + length).min(stopword_result_object.results.len())]
+                            .to_vec();
                     }
 
                     if !search_result.query_facets.is_empty() && result_type != ResultType::Topk {
@@ -3928,7 +3929,7 @@ impl SearchLexicalShard for ShardArc {
                 }
 
                 single_blockid(
-                    &shard_ref,
+                    shard_ref,
                     &mut non_unique_query_list,
                     &mut query_list,
                     &mut not_query_list,
@@ -3950,7 +3951,7 @@ impl SearchLexicalShard for ShardArc {
                         .count();
                     if required_terms == 0 {
                         union_blockid(
-                            &shard_ref,
+                            shard_ref,
                             &mut non_unique_query_list,
                             &mut query_list,
                             &mut not_query_list,
@@ -3979,7 +3980,7 @@ impl SearchLexicalShard for ShardArc {
                             );
                         } else if query_list_required_terms.len() == 1 {
                             single_blockid(
-                                &shard_ref,
+                                shard_ref,
                                 &mut non_unique_query_list,
                                 &mut query_list_required_terms,
                                 &mut not_query_list,
@@ -3994,7 +3995,7 @@ impl SearchLexicalShard for ShardArc {
                             .await;
                         } else {
                             intersection_blockid(
-                                &shard_ref,
+                                shard_ref,
                                 &mut non_unique_query_list,
                                 &mut query_list_required_terms,
                                 &mut not_query_list,
@@ -4035,7 +4036,7 @@ impl SearchLexicalShard for ShardArc {
                         );
                     } else {
                         union_docid_2(
-                            &shard_ref,
+                            shard_ref,
                             &mut non_unique_query_list,
                             &mut query_list,
                             &mut not_query_list,
@@ -4065,7 +4066,7 @@ impl SearchLexicalShard for ShardArc {
                     }]);
                     if required_terms == 0 {
                         union_docid_3(
-                            &shard_ref,
+                            shard_ref,
                             &mut non_unique_query_list,
                             &mut query_queue,
                             &mut not_query_list,
@@ -4085,7 +4086,7 @@ impl SearchLexicalShard for ShardArc {
                     } else {
                         if result_type != ResultType::Count {
                             union_docid_3(
-                                &shard_ref,
+                                shard_ref,
                                 &mut non_unique_query_list,
                                 &mut query_queue,
                                 &mut not_query_list,
@@ -4121,7 +4122,7 @@ impl SearchLexicalShard for ShardArc {
                                     );
                                 } else {
                                     single_blockid(
-                                        &shard_ref,
+                                        shard_ref,
                                         &mut non_unique_query_list,
                                         &mut query_list_required_terms,
                                         &mut not_query_list,
@@ -4137,7 +4138,7 @@ impl SearchLexicalShard for ShardArc {
                                 }
                             } else {
                                 intersection_blockid(
-                                    &shard_ref,
+                                    shard_ref,
                                     &mut non_unique_query_list,
                                     &mut query_list_required_terms,
                                     &mut not_query_list,
@@ -4157,7 +4158,7 @@ impl SearchLexicalShard for ShardArc {
                     }
                 } else {
                     union_blockid(
-                        &shard_ref,
+                        shard_ref,
                         &mut non_unique_query_list,
                         &mut query_list,
                         &mut not_query_list,
@@ -4173,7 +4174,7 @@ impl SearchLexicalShard for ShardArc {
                 }
             } else {
                 intersection_blockid(
-                    &shard_ref,
+                    shard_ref,
                     &mut non_unique_query_list,
                     &mut query_list,
                     &mut not_query_list,
@@ -4233,7 +4234,7 @@ impl SearchLexicalShard for ShardArc {
         result_object.count_total = result_count_uncommitted_arc.load(Ordering::Relaxed)
             + result_count_arc.load(Ordering::Relaxed);
         get_query_facets(
-            &shard_ref,
+            shard_ref,
             &mut search_result,
             &query_string,
             enable_empty_query,
@@ -4244,4 +4245,193 @@ impl SearchLexicalShard for ShardArc {
 
         result_object
     }
+}
+
+/// Search of one shard that is already read-locked by the caller, in the given search mode
+/// (lexical, vector, or both for hybrid). Shared by the Tokio path and the spin pool path.
+/// The first result is the lexical, the second the vector result of the shard.
+/// With `aggregate_results` the document ids are mapped to global document ids.
+#[allow(clippy::too_many_arguments)]
+async fn search_shard_locked(
+    shard: &Shard,
+    search_mode: &SearchMode,
+    query_string: String,
+    query_vector: Option<(Embedding, f32, f32, i16, i32)>,
+    query_type_default: QueryType,
+    enable_empty_query: bool,
+    length: usize,
+    result_type: ResultType,
+    include_uncommitted: bool,
+    field_filter: Vec<String>,
+    query_facets: Vec<QueryFacet>,
+    facet_filter: Vec<FacetFilter>,
+    result_sort: Vec<ResultSort>,
+    aggregate_results: bool,
+    shard_number: usize,
+) -> (Option<SearchResult>, Option<SearchResult>) {
+    let shard_id = shard.index_config.id;
+    let remap = |result_object: &mut SearchResult| {
+        if aggregate_results {
+            for result in result_object.results.iter_mut() {
+                result.doc_id = (result.doc_id * shard_number) + shard_id as usize;
+            }
+        }
+    };
+
+    match search_mode {
+        SearchMode::Lexical => {
+            let mut rlo_lexical = shard
+                .search_lexical_shard_locked(
+                    query_string,
+                    query_type_default,
+                    enable_empty_query,
+                    0,
+                    length,
+                    result_type,
+                    include_uncommitted,
+                    field_filter,
+                    query_facets,
+                    facet_filter,
+                    result_sort,
+                )
+                .await;
+            remap(&mut rlo_lexical);
+            (Some(rlo_lexical), None)
+        }
+        SearchMode::Vector {
+            similarity_threshold,
+            ann_mode,
+        } => {
+            let mut rlo_vector = shard
+                .search_vector_shard_locked(
+                    query_string,
+                    query_vector,
+                    length,
+                    result_type,
+                    include_uncommitted,
+                    *similarity_threshold,
+                    ann_mode.clone(),
+                    field_filter,
+                    query_facets,
+                    facet_filter,
+                )
+                .await;
+            remap(&mut rlo_vector);
+            (None, Some(rlo_vector))
+        }
+        SearchMode::Hybrid {
+            similarity_threshold,
+            ann_mode,
+        } => {
+            let mut rlo_lexical = shard
+                .search_lexical_shard_locked(
+                    query_string.clone(),
+                    query_type_default,
+                    enable_empty_query,
+                    0,
+                    length,
+                    result_type.clone(),
+                    include_uncommitted,
+                    field_filter.clone(),
+                    query_facets.clone(),
+                    facet_filter.clone(),
+                    result_sort,
+                )
+                .await;
+            remap(&mut rlo_lexical);
+            let mut rlo_vector = shard
+                .search_vector_shard_locked(
+                    query_string,
+                    query_vector,
+                    length,
+                    result_type,
+                    include_uncommitted,
+                    *similarity_threshold,
+                    ann_mode.clone(),
+                    field_filter,
+                    query_facets,
+                    facet_filter,
+                )
+                .await;
+            remap(&mut rlo_vector);
+            (Some(rlo_lexical), Some(rlo_vector))
+        }
+    }
+}
+
+/// Fan-out of a query (lexical, vector or hybrid, depending on `search_mode`) over all shards on the
+/// global spin pool (`ParallelSearch::Adaptive`). Blocks the calling thread for the duration of the query.
+/// Read locks of all shards are taken with `try_read` on the calling thread and held for the whole query.
+/// Returns `None` if the query should use the Tokio path: a shard is write-locked, the pool is in
+/// cooldown or its queue is full, there are more shards than the pool can run in parallel, or
+/// uncommitted chunks still have to be embedded (which needs a write lock).
+#[allow(clippy::too_many_arguments)]
+fn search_shards_spin(
+    index: &Index,
+    search_mode: &SearchMode,
+    query_string: &str,
+    query_vector: &Option<(Embedding, f32, f32, i16, i32)>,
+    query_type_default: &QueryType,
+    enable_empty_query: bool,
+    length: usize,
+    result_type: &ResultType,
+    include_uncommitted: bool,
+    field_filter: &[String],
+    query_facets: &[QueryFacet],
+    facet_filter: &[FacetFilter],
+    result_sort: &[ResultSort],
+    aggregate_results: bool,
+    shard_number: usize,
+) -> Option<Vec<(Option<SearchResult>, Option<SearchResult>)>> {
+    let mut guards = Vec::with_capacity(index.shard_vec.len());
+    for shard in index.shard_vec.iter() {
+        guards.push(shard.try_read().ok()?);
+    }
+    if include_uncommitted
+        && !matches!(search_mode, SearchMode::Lexical)
+        && guards.iter().any(|shard| !shard.chunks_string.is_empty())
+    {
+        return None; // embedding needs a write lock: Tokio path
+    }
+    #[allow(clippy::type_complexity)]
+    let slots: Vec<std::sync::Mutex<Option<(Option<SearchResult>, Option<SearchResult>)>>> = (0
+        ..guards.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+
+    SPIN_GATE.run_adaptive(guards.len(), |i| {
+        // pool workers are not Tokio threads: enter the runtime context, in case the shard search needs one
+        let _enter = INDEX_RUNTIME.enter();
+        let shard_ref: &Shard = &guards[i];
+        let result = futures::executor::block_on(search_shard_locked(
+            shard_ref,
+            search_mode,
+            query_string.to_string(),
+            query_vector.clone(),
+            query_type_default.clone(),
+            enable_empty_query,
+            length,
+            result_type.clone(),
+            include_uncommitted,
+            field_filter.to_vec(),
+            query_facets.to_vec(),
+            facet_filter.to_vec(),
+            result_sort.to_vec(),
+            aggregate_results,
+            shard_number,
+        ));
+        *slots[i].lock().unwrap() = Some(result);
+        0
+    })?;
+
+    Some(
+        slots
+            .into_iter()
+            .map(|slot| {
+                slot.into_inner()
+                    .unwrap()
+                    .expect("every shard task has run")
+            })
+            .collect(),
+    )
 }

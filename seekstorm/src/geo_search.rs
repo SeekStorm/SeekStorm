@@ -200,6 +200,15 @@ pub fn point_distance_to_morton_ranges(
     ranges
 }
 
+/// Checks if a Morton code falls within any of the given Morton code ranges.
+#[inline]
+pub fn morton_ranges_contain_morton_code(
+    ranges: &[std::ops::RangeInclusive<u64>],
+    code: u64,
+) -> bool {
+    ranges.iter().any(|r| r.contains(&code))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

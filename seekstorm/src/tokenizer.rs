@@ -1680,3 +1680,76 @@ pub(crate) fn tokenizer_lite(
 
     non_unique_terms_raw
 }
+
+// ========== Tokenizer Tests ==========
+
+#[test]
+fn tokenizer_fold_diacritics_basic() {
+    let text = "café";
+    let folded = fold_diacritics_accents_ligatures_zalgo_umlaut(text);
+    assert_eq!(folded, "cafe");
+}
+
+#[test]
+fn tokenizer_fold_umlauts() {
+    assert_eq!(
+        fold_diacritics_accents_ligatures_zalgo_umlaut("Äpfel"),
+        "aepfel"
+    );
+    assert_eq!(fold_diacritics_accents_ligatures_zalgo_umlaut("Öl"), "oel");
+    assert_eq!(
+        fold_diacritics_accents_ligatures_zalgo_umlaut("Übermensch"),
+        "uebermensch"
+    );
+}
+
+#[test]
+fn tokenizer_fold_special_chars() {
+    assert_eq!(
+        fold_diacritics_accents_ligatures_zalgo_umlaut("naïve"),
+        "naive"
+    );
+    assert_eq!(
+        fold_diacritics_accents_ligatures_zalgo_umlaut("résumé"),
+        "resume"
+    );
+    assert_eq!(
+        fold_diacritics_accents_ligatures_zalgo_umlaut("Łódź"),
+        "lodz"
+    );
+}
+
+#[test]
+fn tokenizer_fold_ligatures() {
+    assert_eq!(
+        fold_diacritics_accents_ligatures_zalgo_umlaut("ﬀlakes"),
+        "fflakes"
+    );
+    assert_eq!(
+        fold_diacritics_accents_ligatures_zalgo_umlaut("ﬁne"),
+        "fine"
+    );
+    assert_eq!(
+        fold_diacritics_accents_ligatures_zalgo_umlaut("ﬂoor"),
+        "floor"
+    );
+}
+
+#[test]
+fn tokenizer_fold_roman_numerals() {
+    assert_eq!(fold_diacritics_accents_ligatures_zalgo_umlaut("ⅰ"), "i");
+    assert_eq!(fold_diacritics_accents_ligatures_zalgo_umlaut("ⅱ"), "ii");
+    assert_eq!(fold_diacritics_accents_ligatures_zalgo_umlaut("ⅷ"), "viii");
+}
+
+#[test]
+fn tokenizer_fold_mixed() {
+    let text = "CAFÉ naïve Łódź";
+    let folded = fold_diacritics_accents_ligatures_zalgo_umlaut(text);
+    assert_eq!(folded, "cafe naive lodz");
+}
+
+#[test]
+fn tokenizer_fold_empty() {
+    assert_eq!(fold_diacritics_accents_ligatures_zalgo_umlaut(""), "");
+}
