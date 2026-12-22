@@ -4340,7 +4340,7 @@ pub(crate) async fn warmup(shard_object_arc: &ShardArc) {
 
     let frequent_words = shard_object_arc.read().await.frequent_words.clone();
     for frequentword in frequent_words.iter() {
-        let results_list = shard_object_arc
+        let mut results_list = shard_object_arc
             .search_lexical_shard(
                 frequentword.to_owned(),
                 QueryType::Union,
@@ -4355,6 +4355,11 @@ pub(crate) async fn warmup(shard_object_arc: &ShardArc) {
                 Vec::new(),
             )
             .await;
+
+        //shard frequent term cache must be sorted, to copy during search only the top n=length most relevant results
+        results_list
+            .results
+            .sort_unstable_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
 
         let mut index_mut = shard_object_arc.write().await;
         index_mut

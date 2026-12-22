@@ -1,6 +1,6 @@
 [package]
 name = "seekstorm"
-version = "5.4.0"
+version = "5.4.1"
 authors = ["Wolf Garbe <wolf.garbe@seekstorm.com>"]
 license = "Apache-2.0"
 categories = ["database-implementations", "data-structures"]
@@ -34,11 +34,11 @@ harness = false
 [dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
-tokio = { version = "1.54.2", features = ["full"] }
+tokio = { version = "1.55.0", features = ["full"] }
 base64 = "0.23.1"
 num-format = "0.4.4"
 ahash ={ version = "0.8.17", features = ["serde"]}
-gxhash = { version = "3.5.0", features = ["deterministic"], optional = true }
+gxhash = { version = "5.0.0", features = ["deterministic"], optional = true }
 symspell_complete_rs = "0.0.5"
 rand = { version = "0.10.5", features = ["chacha"]}
 futures = "0.3.34"
@@ -53,7 +53,7 @@ async-recursion = "1.2.0"
 zstd = "0.14.5"
 rayon = "1.12.0"
 aho-corasick = "1.1.5"
-smallvec = "1.16.6"
+smallvec = "1.16.7"
 memmap2 = "0.9.12"
 regex-syntax = "0.8.12"
 indexmap = { version = "2.15.0", features = ["serde"]}

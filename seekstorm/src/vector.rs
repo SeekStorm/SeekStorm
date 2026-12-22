@@ -1230,11 +1230,7 @@ impl Shard {
         let mut observed_cluster_count = 0;
 
         let enable_empty_query = false;
-        let facet_cap = if shard_ref.shard_number == 1 {
-            0
-        } else {
-            u32::MAX
-        };
+        let facet_cap = u32::MAX;
         let result_sort_index: Vec<ResultSortIndex> = Vec::new();
         let mut search_result = SearchResultObject {
             topk_candidates: MinHeap::new(

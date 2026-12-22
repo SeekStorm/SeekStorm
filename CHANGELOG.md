@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.4.1] - 2026-12-21
+
+### Improved
+
+- Faster result aggregation from multi-sharded index, resulting in up to 3× faster query speed, especially for higher `Topk` and `TopkCount` (100, 1000).
+
+### Added
+
+- `cargo bench` now displays mean and median latencies.
+- Added verification data sets for `cargo bench` for `result_length=10, 100, 1000`.
+
+- Faster query speed on WSL or other Virtualized environments where physical CPU detection is unreliable. All cores can be now utilized by setting the number of cores manually.
+- `SpinConfig.physical_cores: Option<usize>`
+  Allows to **manually** set the number of physical CPU cores. If `None` (default), the number of physical CPU cores is detected **automatically**.
+  On WSL or other Virtualized environments where physical CPU detection may be unreliable, this can be set manually.
+  The number of resulting worker threads to equals to the number of physical CPU cores minus one.
+  Usage: set this before the first query is issued, e.g. before create_index or open_index: `set_spin_config(SpinConfig { spin_window: Duration::from_micros(20000),physical_cores:Some(14), ..Default::default()})`
+  Set this in combination with manually setting the shard number: `let mut index_arc = create_index(&index_path, index_config, &schema, &[]).force_shard_number(14).await.unwrap();`
+
+### Fixed
+
+- Fixed query_facets, result_sort, return_documents for single shard index.
+
 ## [5.4.0] - 2026-12-14
 
 ### Added

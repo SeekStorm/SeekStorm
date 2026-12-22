@@ -1645,30 +1645,6 @@ impl Search for IndexArc {
             .await;
         }
 
-        if index_ref.shard_number == 1 && matches!(search_mode, SearchMode::Lexical) {
-            let mut result_object = index_ref.shard_vec[0]
-                .search_lexical_shard(
-                    query_string.clone(),
-                    query_type_default,
-                    enable_empty_query,
-                    offset,
-                    length,
-                    result_type,
-                    include_uncommitted,
-                    field_filter,
-                    query_facets,
-                    facet_filter,
-                    result_sort,
-                )
-                .await;
-            result_object.original_query = original_query;
-            result_object.query = query_string.clone();
-            if let Some(suggestions) = suggestions.as_ref() {
-                result_object.suggestions = suggestions.iter().map(|s| s.term.clone()).collect();
-            }
-            return result_object;
-        }
-
         let mut result_object_list = Vec::new();
         let shard_number = index_ref.shard_number;
         let aggregate_results = result_type != ResultType::Count;
@@ -2056,22 +2032,40 @@ impl Search for IndexArc {
             }
         };
 
-        for mut rlo_shard_hybrid_options in shard_results {
-            match search_mode {
-                SearchMode::Lexical => {
-                    let rlo_shard_lexical = rlo_shard_hybrid_options.0.as_mut().unwrap();
-                    if aggregate_results {
-                        result_object_results_lexical.append(&mut rlo_shard_lexical.results)
-                    };
-                    result_object.count_total += rlo_shard_lexical.count_total;
-                    if result_object.query_terms.is_empty() {
-                        result_object.query_terms = rlo_shard_lexical.query_terms.clone()
-                    };
+        match search_mode {
+            SearchMode::Lexical => {
+                if aggregate_results {
+                    result_object_results_lexical =
+                        Vec::with_capacity(search_request.length + search_request.length / 2);
                 }
-                SearchMode::Vector {
-                    similarity_threshold: _,
-                    ann_mode: _,
-                } => {
+                for rlo_shard_hybrid_options in shard_results {
+                    if let Some(mut rlo_shard_lexical) = rlo_shard_hybrid_options.0 {
+                        result_object.count_total += rlo_shard_lexical.count_total;
+                        if result_object.query_terms.is_empty() {
+                            result_object.query_terms = rlo_shard_lexical.query_terms.clone()
+                        };
+
+                        if aggregate_results {
+                            result_object_results_lexical.append(&mut rlo_shard_lexical.results);
+                        }
+
+                        if !rlo_shard_lexical.facets.is_empty() {
+                            for facet in rlo_shard_lexical.facets.iter() {
+                                if let Some(existing) = result_facets.get_mut(facet.0) {
+                                    for (key, value) in facet.1.iter() {
+                                        *existing.0.entry(key.clone()).or_insert(0) += value;
+                                    }
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+            SearchMode::Vector {
+                similarity_threshold: _,
+                ann_mode: _,
+            } => {
+                for mut rlo_shard_hybrid_options in shard_results {
                     let rlo_shard_vector = rlo_shard_hybrid_options.1.as_mut().unwrap();
                     if aggregate_results {
                         result_object_results_vector.append(&mut rlo_shard_vector.results)
@@ -2087,11 +2081,23 @@ impl Search for IndexArc {
                             .filter(|s| !s.is_empty())
                             .collect::<Vec<String>>();
                     };
+
+                    if !rlo_shard_vector.facets.is_empty() {
+                        for facet in rlo_shard_vector.facets.iter() {
+                            if let Some(existing) = result_facets.get_mut(facet.0) {
+                                for (key, value) in facet.1.iter() {
+                                    *existing.0.entry(key.clone()).or_insert(0) += value;
+                                }
+                            };
+                        }
+                    }
                 }
-                SearchMode::Hybrid {
-                    similarity_threshold: _,
-                    ann_mode: _,
-                } => {
+            }
+            SearchMode::Hybrid {
+                similarity_threshold: _,
+                ann_mode: _,
+            } => {
+                for mut rlo_shard_hybrid_options in shard_results {
                     let rlo_shard_lexical = rlo_shard_hybrid_options.0.as_mut().unwrap();
                     let rlo_shard_vector = rlo_shard_hybrid_options.1.as_mut().unwrap();
                     if aggregate_results {
@@ -2106,31 +2112,30 @@ impl Search for IndexArc {
                     if result_object.query_terms.is_empty() {
                         result_object.query_terms = rlo_shard_lexical.query_terms.clone()
                     };
-                }
-            };
-            if let Some(rlo_shard_lexical) = rlo_shard_hybrid_options.0
-                && !rlo_shard_lexical.facets.is_empty()
-            {
-                for facet in rlo_shard_lexical.facets.iter() {
-                    if let Some(existing) = result_facets.get_mut(facet.0) {
-                        for (key, value) in facet.1.iter() {
-                            *existing.0.entry(key.clone()).or_insert(0) += value;
+
+                    if !rlo_shard_lexical.facets.is_empty() {
+                        for facet in rlo_shard_lexical.facets.iter() {
+                            if let Some(existing) = result_facets.get_mut(facet.0) {
+                                for (key, value) in facet.1.iter() {
+                                    *existing.0.entry(key.clone()).or_insert(0) += value;
+                                }
+                            };
                         }
-                    };
+                    }
+
+                    if !rlo_shard_vector.facets.is_empty() {
+                        for facet in rlo_shard_vector.facets.iter() {
+                            if let Some(existing) = result_facets.get_mut(facet.0) {
+                                for (key, value) in facet.1.iter() {
+                                    *existing.0.entry(key.clone()).or_insert(0) += value;
+                                }
+                            };
+                        }
+                    }
                 }
             }
-            if let Some(rlo_shard_vector) = rlo_shard_hybrid_options.1
-                && !rlo_shard_vector.facets.is_empty()
-            {
-                for facet in rlo_shard_vector.facets.iter() {
-                    if let Some(existing) = result_facets.get_mut(facet.0) {
-                        for (key, value) in facet.1.iter() {
-                            *existing.0.entry(key.clone()).or_insert(0) += value;
-                        }
-                    };
-                }
-            }
-        }
+        };
+
         if aggregate_results {
             match search_mode {
                 SearchMode::Lexical => {
@@ -2291,9 +2296,20 @@ impl Search for IndexArc {
                         .results
                         .sort_by_key(|b| cmp::Reverse(b.doc_id));
                 } else {
+                    //for pure lexical we can truncate here, for hybrid we possibly need more candidates
+                    if result_object.results.len() > search_request.offset + search_request.length {
+                        result_object.results.select_nth_unstable_by(
+                            search_request.offset + search_request.length - 1,
+                            |a, b| b.score.partial_cmp(&a.score).unwrap(),
+                        );
+                        result_object
+                            .results
+                            .truncate(search_request.offset + search_request.length);
+                    }
+
                     result_object
                         .results
-                        .sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
+                        .sort_unstable_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
                 }
             }
 
@@ -3407,12 +3423,7 @@ impl Shard {
         }
 
         let mut query_type_mut = query_type_default;
-        let facet_cap = if shard_ref.shard_number == 1 {
-            0
-        } else {
-            u32::MAX
-        };
-
+        let facet_cap = u32::MAX;
         let mut result_type = result_type;
         if length == 0 && result_type != ResultType::Count {
             if result_type == ResultType::Topk {
@@ -3871,45 +3882,33 @@ impl Shard {
                     && facet_filter_sparse.is_empty()
                     && !is_range_facet
                     && result_sort_index.is_empty()
-                    && let Some(stopword_result_object) = shard_ref
+                    && let Some(frequentword_result_object) = shard_ref
                         .frequentword_results
                         .get(&non_unique_terms[0].term)
                 {
-                    result_object.query = stopword_result_object.query.clone();
+                    result_object.query = frequentword_result_object.query.clone();
                     result_object
                         .query_terms
-                        .clone_from(&stopword_result_object.query_terms);
-                    result_object.count = stopword_result_object.count;
-                    result_object.count_total = stopword_result_object.count_total;
+                        .clone_from(&frequentword_result_object.query_terms);
+                    result_object.count = frequentword_result_object.count;
+                    result_object.count_total = frequentword_result_object.count_total;
                     if result_type != ResultType::Count {
-                        /*
-                        result_object
-                            .results
-                            .clone_from(&stopword_result_object.results);
-                        if offset > 0 {
-                            result_object.results.drain(..offset);
-                        }
-                        if length < 1000 {
-                            result_object.results.truncate(length);
-                        }
-                        */
-
-                        result_object.results = stopword_result_object.results[offset
-                            .min(stopword_result_object.results.len())
-                            ..(offset + length).min(stopword_result_object.results.len())]
-                            .to_vec();
+                        result_object.results.extend_from_slice(
+                            &frequentword_result_object.results
+                                [..(offset + length).min(frequentword_result_object.results.len())],
+                        );
                     }
 
                     if !search_result.query_facets.is_empty() && result_type != ResultType::Topk {
                         let mut facets: AHashMap<String, Facet> = AHashMap::new();
                         for facet in search_result.query_facets.iter() {
                             if facet.length == 0
-                                || stopword_result_object.facets[&facet.field].is_empty()
+                                || frequentword_result_object.facets[&facet.field].is_empty()
                             {
                                 continue;
                             }
 
-                            let v = stopword_result_object.facets[&facet.field]
+                            let v = frequentword_result_object.facets[&facet.field]
                                 .iter()
                                 .sorted_unstable_by(|a, b| b.1.cmp(&a.1))
                                 .map(|(a, c)| (a.clone(), *c))
@@ -4210,25 +4209,6 @@ impl Shard {
                     .results
                     .truncate(search_result.topk_candidates.current_heap_size);
             }
-            if result_sort.is_empty() {
-                if query_string.is_empty() {
-                    result_object
-                        .results
-                        .sort_by_key(|b| cmp::Reverse(b.doc_id));
-                } else {
-                    result_object
-                        .results
-                        .sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
-                }
-            } else {
-                result_object
-                    .results
-                    .sort_by(|a, b| search_result.topk_candidates.result_ordering_shard(*b, *a));
-            }
-
-            if offset > 0 {
-                result_object.results.drain(..offset);
-            }
         }
 
         result_object.count_total = result_count_uncommitted_arc.load(Ordering::Relaxed)
@@ -4269,6 +4249,20 @@ async fn search_shard_locked(
     aggregate_results: bool,
     shard_number: usize,
 ) -> (Option<SearchResult>, Option<SearchResult>) {
+    //The top-L global hits are distributed randomly across the shards (following a multinomial distribution with p = 1/shard_number).
+    //The result is complete and correct if and only if no single shard contains more than k of these top-L hits.
+    //We are therefore looking for the smallest k such that: P(maximum number of top-L hits on any one shard ≤ k) ≥ 0.99
+    //
+    //You can verify whether the result is exact: if a shard returns a full set of k hits and its k-th score is still higher than the L-th score of the overall result,
+    //it is possible that some hits are missing from that shard. In such a case, you simply query that specific shard again with a larger value for k.
+    //This ensures you always obtain the exact result while rarely needing to perform follow-up queries.
+    let length = if shard.indexed_doc_count > 1000 {
+        let m = length as f64 / shard.shard_number as f64;
+        ((m + 3.3 * m.sqrt() + 1.0).ceil() as usize).min(length)
+    } else {
+        length
+    };
+
     let shard_id = shard.index_config.id;
     let remap = |result_object: &mut SearchResult| {
         if aggregate_results {

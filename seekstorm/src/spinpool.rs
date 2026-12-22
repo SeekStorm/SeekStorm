@@ -66,6 +66,10 @@ pub struct SpinConfig {
     /// At most this many queries may be running or waiting for the pool (including
     /// the new one). Further queries take the Tokio path. `1` = only if the pool is idle.
     pub queue_limit: usize,
+    /// Number of physical CPU cores. If `None`, the number of physical CPU cores is detected automatically.
+    /// On WSL or other Virtualized environments where physical CPU detection may be unreliable, this can be set manually.
+    /// The number of worker threads to equals to the number of physical CPU cores minus one.
+    pub physical_cores: Option<usize>,
 }
 
 impl Default for SpinConfig {
@@ -74,6 +78,7 @@ impl Default for SpinConfig {
             spin_window: Duration::from_micros(200),
             contention_cooldown: Duration::from_millis(500),
             queue_limit: 3,
+            physical_cores: None,
         }
     }
 }
@@ -458,7 +463,11 @@ impl SpinGate {
     pub(crate) fn from_global_config() -> Self {
         SPIN_GATE_STARTED.store(true, SeqCst);
         let config = SPIN_CONFIG.get().copied().unwrap_or_default();
-        SpinGate::new(config, num_cpus::get_physical().saturating_sub(1))
+        if let Some(physical_cores) = config.physical_cores {
+            SpinGate::new(config, physical_cores.saturating_sub(1))
+        } else {
+            SpinGate::new(config, num_cpus::get_physical().saturating_sub(1))
+        }
     }
 
     /// Runs `f(0..tasks)` on the pool and returns the sum of the results, or `None`
