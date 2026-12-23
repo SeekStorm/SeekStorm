@@ -48,8 +48,8 @@ In [production](https://seekstorm.com) since 2020. Open source under the [Apache
 [WordSegmentationTM](https://github.com/wolfgarbe/WordSegmentationTM) ![stars](https://img.shields.io/github/stars/wolfgarbe/WordSegmentationTM?style=flat-square&label=%E2%98%85) (word segmentation).
 
 | | |
-|---|---|
-| ⚡ **Fast** | **306 µs** average lexical latency: **8x lower** latency and **21x lower P99** than Lucene. All query types, single field, 5M Wikipedia docs, [details](#benchmarks). |
+|---|---|  
+| ⚡ **Fast** | **306 µs** average lexical latency: **11x lower** latency and **20x lower P99** than Lucene. All query types, single field, 5M Wikipedia docs, [details](#benchmarks). |
 | 🔀 **Native hybrid** | Two first-class engines (inverted index + IVF ANN) behind one query planner. Lexical, vector or hybrid **per query**, fused with Reciprocal Rank Fusion (RRF). Filters &amp; facets are active *during* vector &amp; lexical search. |
 | 🔤 **Lexical search** | BM25F and BM25F_Proximity, intersection / union / phrase / NOT queries, 6 tokenizers incl. Chinese word segmentation, stemming for 39 languages, N-gram phrase indexing, Block-max WAND and Maxscore. |
 | 📐 **Vector search** | Multi-vector indexing, embedded Model2Vec inference or bring-your-own embeddings, F32 / I8, cosine / dot / Euclidean, TurboQuant and scalar quantization, sentence-aware chunking, sharded leveled IVF index. |
@@ -68,8 +68,8 @@ In [production](https://seekstorm.com) since 2020. Open source under the [Apache
 <summary>Full feature list</summary>
 
 #### Architecture
-* *Fast* sharded indexing: 35K docs/sec = 3 billion docs/day on a laptop.
-* *Fast* sharded search: [7x lower query latency and 17x lower tail latency (P99) than the better of Lucene and Tantivy, 8x / 21x vs. Lucene alone](#benchmarks), for lexical search.
+* *Fast* sharded indexing: 35K docs/sec = 3 billion docs/day on a laptop.  
+* *Fast* sharded search: [11x lower query latency and 20x lower tail latency (P99) than Lucene](#benchmarks), for lexical search.
 * Billion-scale index
 * Index either in RAM or memory mapped files
 * Cross-platform (Windows, Linux, MacOS)
@@ -416,61 +416,54 @@ No re-indexing, no export/import, and you can move in either direction. No vendo
 
 ### Lexical search (Wikipedia)
 
-<img src="https://raw.githubusercontent.com/SeekStorm/SeekStorm/main/assets/search_benchmark_game1.png" width="800" alt="Query latency in µs: Lucene vs. Tantivy vs. SeekStorm">
+<img src="https://raw.githubusercontent.com/SeekStorm/SeekStorm/main/assets/search_benchmark_game.png" width="800" alt="Query latency in µs: Lucene vs. Tantivy vs. Infino vs. SeekStorm">
 
-5 million English Wikipedia documents, result type top-k + count, via the [search_benchmark_game](https://github.com/SeekStorm/search-benchmark-game/) (Lucene 10.3.0-bp, Tantivy 0.25, SeekStorm 1.0.0).
+5 million English Wikipedia documents, result type TOP_10_COUNT, via the [search_benchmark_game](https://github.com/SeekStorm/search-benchmark-game/) (Lucene 10.6.1-bp, Tantivy 0.27, Infino 0.13.6, SeekStorm 5.4.1).
 <!-- CPU / RAM / OS of the benchmark machine: https://github.com/SeekStorm/search-benchmark-game/#benchmark-environment -->
 
-| Query type, single field | Lucene (µs) | Tantivy (µs) | **SeekStorm (µs)** | vs. best of the two | vs. Lucene |
-|---|---:|---:|---:|---:|---:|
-| **all queries**, average latency | 2,656 | 2,205 | **306** | **7.2x** | 8.7x |
-| **all queries**, tail latency (P99) | 34,920 | 27,084 | **1,591** | **17.0x** | 21.9x |
+| Query type, single field | **SeekStorm (µs, factor)** |  Lucene (µs, factor) | Tantivy (µs, factor) | Infino (µs, factor) | 
+|---|---:|---:|---:|---:|
+| **all queries**, average latency | **256** : **1.0x** | 2,869 : **11.2x**| 1,906 : **7.4x** | 967 : **3.8x** | 
+| **all queries**, tail latency (P99) | **1,822** : **1.0x** |  36,225 : **19.9x** | 22,016 : **12.1x** | 9,988 : **5.5x** | 
 
-Across all eight query categories SeekStorm is **2.0x-9.5x** lower in average latency and **3.1x-17.0x** lower at P99 than the better of Lucene and Tantivy.
-Detailed results per query: [single-field](https://seekstorm.github.io/search-benchmark-game-singlefield/) · [multi-field](https://seekstorm.github.io/search-benchmark-game-multifield/)
-
+SeekStorm is **11.2x** lower in average latency and **19.9x** lower at P99 than Lucene.
+Detailed results per query: [single-field](https://seekstorm.github.io/search-benchmark-game-singlefield/) 
 
 <details>
 <summary>Average latency and P99 per query category (µs)</summary>
 
 **Average latency**
 
-| Query type | Lucene | Tantivy | SeekStorm | vs. best of the two | vs. Lucene |
-|---|---:|---:|---:|---:|---:|
-| phrase, single field | 1,426 | 1,214 | 221 | 5.5x | 6.5x |
-| phrase, multi field | 1,449 | 1,213 | 247 | 4.9x | 5.9x |
-| intersection, single field | 524 | 683 | 257 | 2.0x | 2.0x |
-| intersection, multi field | 746 | 2,321 | 290 | 2.6x | 2.6x |
-| union, single field | 5,894 | 4,150 | 439 | 9.5x | 13.4x |
-| union, multi field | 6,227 | 4,197 | 764 | 5.5x | 8.2x |
-| all, single field | 2,656 | 2,205 | 306 | 7.2x | 8.7x |
-| all, multi field | 2,860 | 2,768 | 434 | 6.4x | 6.6x |
+| Query type, single field | **SeekStorm (µs, factor)** |  Lucene (µs, factor) | Tantivy (µs, factor) | Infino (µs, factor) | 
+|---|---:|---:|---:|---:|
+| all, single field             | 256 : **1.0x** |  2,869 : **11.2x**  |  1,906 : **7.4x**   |    967 : **3.8x** | 
+| union, single field           | 382 : **1.0x** |  6,741 : **17.6x**  |  3,883 : **10.2x**  |  1,547 : **4.0x** | 
+| intersection, single field    | 205 : **1.0x** |    543 : **2.6x**   |    621 : **3.0x**   |    382 : **1.9x** | 
+| phrase, single field          | 174 : **1.0x** |  1,504 : **8.6x**   |  1,180 : **6.8x**   |    963 : **5.5x** | 
+| intersection-union	        | 356 : **1.0x** |  1,788 : **5.2x**   |  2,190 : **6.1x**   |    983 : **2.8x** |	
+| negated                       | 179 : **1.0x** |    351 : **2.0x**   |    346 : **1.9x**   |    216 : **1.2x** |	
+| term	                        | 130 : **1.0x** | 20,980 : **161.4x** | 10,070 : **77.5x**  |  3,628 : **27.9x** |	
+| two-phase critc	            | 129 : **1.0x** | 20,247 : **156.9x** | 17,789 : **137.9x** | 13,798 : **107.0x** |
 
 **Tail latency (P99)**
 
-| Query type | Lucene | Tantivy | SeekStorm | vs. best of the two | vs. Lucene |
-|---|---:|---:|---:|---:|---:|
-| phrase, single field | 12,503 | 13,062 | 819 | 15.3x | 15.3x |
-| phrase, multi field | 12,256 | 12,859 | 1,015 | 12.1x | 12.1x |
-| intersection, single field | 3,454 | 3,740 | 1,119 | 3.1x | 3.1x |
-| intersection, multi field | 5,618 | 15,861 | 1,473 | 3.8x | 3.8x |
-| union, single field | 41,512 | 28,844 | 5,389 | 5.4x | 7.7x |
-| union, multi field | 43,030 | 28,681 | 6,806 | 4.2x | 6.3x |
-| all, single field | 34,920 | 27,084 | 1,591 | 17.0x | 21.9x |
-| all, multi field | 35,541 | 27,087 | 2,451 | 11.1x | 14.5x |
+| Query type, single field | **SeekStorm (µs, factor)** |  Lucene (µs, factor) | Tantivy (µs, factor) | Infino (µs, factor) | 
+|---|---:|---:|---:|---:|
+| all, single field             | 1,822 : **1.0x** | 36,225 : **19.9x**  | 22,016 : **12.1x** |  9,988 : **5.5x** | 
+| union, single field           | 4,875 : **1.0x** | 46,146 : **9.5x**   | 25,876 : **5.3x**  | 10,917 : **2.2x** | 
+| intersection, single field    |   847 : **1.0x** |  3,243 : **3.8x**   |  3,533 : **4.2x**  |  1,754 : **2.1x** | 
+| phrase, single field          |   542 : **1.0x** | 13,289 : **24.5x**  | 12,686 : **23.4x** |  8,852 : **16.3x** | 
+| intersection-union	        |   814 : **1.0x** |  5,900 : **7.2x**   |  6,780 : **8.3x**  |  3,304 : **4.1x** |	
+| negated                       |   312 : **1.0x** |    770 : **2.5x**   |    925 : **3.0x**  |    525 : **1.7x** |	
+| term	                        |  130 : **1.0x**  | 20,980 : **161.4x** | 10,070 : **77.5x** |  3,628 : **27.9x** |	
+| two-phase critc	            | 129 : **1.0x** | 20,247 : **156.9x** | 17,789 : **137.9x** | 13,798 : **107.0x** |
 
 </details>
 
 <details>
 <summary>Benchmark charts</summary>
 
-<img src="https://raw.githubusercontent.com/SeekStorm/SeekStorm/main/assets/search_benchmark_game1.png" width="800" alt="Query latency in µs: Lucene vs. Tantivy vs. SeekStorm">
-<br>
-<br>
-<img src="https://raw.githubusercontent.com/SeekStorm/SeekStorm/main/assets/search_benchmark_game2.png" width="800" alt="Benchmark">
-<br>
-<br>
-<img src="https://raw.githubusercontent.com/SeekStorm/SeekStorm/main/assets/search_benchmark_game3.png" width="800" alt="Query tail latency (P99) in µs: Lucene vs. Tantivy vs. SeekStorm">
+<img src="https://raw.githubusercontent.com/SeekStorm/SeekStorm/main/assets/search_benchmark_game.png" width="800" alt="Query latency in µs: SeekStorm vs. Lucene vs. Tantivy vs. Infino">
 <br>
 <br>
 <img src="https://raw.githubusercontent.com/SeekStorm/SeekStorm/main/assets/ranking.jpg" width="800" alt="Ranking">
@@ -497,7 +490,7 @@ Comparing different open-source search engine libraries (BM25 lexical search) us
 **Benchmark code repository**
 https://github.com/SeekStorm/search-benchmark-game/
 
-See our **blog posts** for more detailed information: [SeekStorm is now Open Source](https://seekstorm.com/blog/sneak-peek-seekstorm-rust/) and [SeekStorm gets Faceted search, Geo proximity search, Result sorting](https://seekstorm.com/blog/faceted_search-geo-proximity-search/)
+See our **blog posts** for more detailed information: [SeekStorm is now Open Source](https://seekstorm.com/blog/sneak-peek-seekstorm-rust/), [SeekStorm gets Faceted search, Geo proximity search, Result sorting](https://seekstorm.com/blog/faceted_search-geo-proximity-search/), and [SeekStorm sharding performance unleashed - updated benchmarks](https://seekstorm.com/blog/seekstorm-sharding-performance-unleashed-updated-benchmarks/).
 
 </details>
 
@@ -1927,6 +1920,7 @@ query documents/vectors
 ## Blog Posts
 
 - Search
+  - [SeekStorm sharding performance unleashed - updated benchmarks](https://seekstorm.com/blog/seekstorm-sharding-performance-unleashed-updated-benchmarks/)
   - [Introducing the SeekStorm MCP server](https://seekstorm.com/blog/seekstorm-mcp-server/)
   - [SeekStorm 3.0 adds vector search & hybrid search](https://seekstorm.com/blog/seekstorm-adds-vector_search-hybrid-search)
   - [Document iterator and search with empty query string](https://seekstorm.com/blog/document-iterator-search-with-empty-query-string)

@@ -4258,6 +4258,7 @@ async fn search_shard_locked(
     //This ensures you always obtain the exact result while rarely needing to perform follow-up queries.
     let length = if shard.indexed_doc_count > 1000 {
         let m = length as f64 / shard.shard_number as f64;
+        // 3.3 for 99% confidence level, 3.8 for 99.9% confidence level 
         ((m + 3.3 * m.sqrt() + 1.0).ceil() as usize).min(length)
     } else {
         length
