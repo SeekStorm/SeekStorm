@@ -466,6 +466,9 @@ Detailed results per query: [single-field](https://seekstorm.github.io/search-be
 <img src="https://raw.githubusercontent.com/SeekStorm/SeekStorm/main/assets/search_benchmark_game.png" alt="Query latency in µs: SeekStorm vs. Lucene vs. Tantivy vs. Infino">
 <br>
 <br>
+<img src="https://raw.githubusercontent.com/SeekStorm/SeekStorm/main/assets/search_benchmark_game_p99.png" alt="Query tail latency (P99) in µs: SeekStorm vs. Lucene vs. Tantivy vs. Infino">
+<br>
+<br>
 <img src="https://raw.githubusercontent.com/SeekStorm/SeekStorm/main/assets/ranking.jpg" alt="Ranking">
 
 *the who: vanilla BM25 ranking vs. SeekStorm proximity ranking*
