@@ -434,7 +434,7 @@ Detailed results per query: [single-field](https://seekstorm.github.io/search-be
 
 **Average latency**
 
-| Query type, single field | **SeekStorm (µs, factor)** |  Lucene (µs, factor) | Tantivy (µs, factor) | Infino (µs, factor) | 
+| Query type, single field | SeekStorm<br>µs, factor |  Lucene<br>µs, factor | Tantivy<br>µs, factor | Infino<br>µs, factor | 
 |---|---:|---:|---:|---:|
 | all, single field             | 256 : **1.0x** |  2,869 : **11.2x**  |  1,906 : **7.4x**   |    967 : **3.8x** | 
 | union, single field           | 382 : **1.0x** |  6,741 : **17.6x**  |  3,883 : **10.2x**  |  1,547 : **4.0x** | 
@@ -447,7 +447,7 @@ Detailed results per query: [single-field](https://seekstorm.github.io/search-be
 
 **Tail latency (P99)**
 
-| Query type, single field | **SeekStorm (µs, factor)** |  Lucene (µs, factor) | Tantivy (µs, factor) | Infino (µs, factor) | 
+| Query type, single field | SeekStorm<br>µs, factor |  Lucene<br>µs, factor | Tantivy<br>µs, factor | Infino<br>µs, factor |  
 |---|---:|---:|---:|---:|
 | all, single field             | 1,822 : **1.0x** | 36,225 : **19.9x**  | 22,016 : **12.1x** |  9,988 : **5.5x** | 
 | union, single field           | 4,875 : **1.0x** | 46,146 : **9.5x**   | 25,876 : **5.3x**  | 10,917 : **2.2x** | 
