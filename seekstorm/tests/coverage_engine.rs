@@ -418,6 +418,78 @@ async fn highlighter_marks_query_term() {
     finish(index, &path).await;
 }
 
+/// A late query match stays inside the fragment window, including complete UTF-8 words.
+#[tokio::test]
+async fn highlighter_keeps_match_inside_truncated_window() {
+    for (name, text, query, size, expected) in [
+        (
+            "middle",
+            "one two three four needle five six seven eight nine",
+            "needle",
+            15,
+            "...three four <b>needle</b>...",
+        ),
+        (
+            "utf8",
+            "été été été needle fin fin fin fin fin",
+            "needle",
+            10,
+            "...été <b>needle</b>...",
+        ),
+        (
+            "long_word",
+            "prefix needleword tail tail z",
+            "needleword",
+            4,
+            "...<b>needleword</b>...",
+        ),
+        (
+            "first_word",
+            "needleword tail tail z",
+            "needleword",
+            4,
+            "<b>needleword</b>...",
+        ),
+    ] {
+        let path = scratch(&format!("index_highlight_window_{name}"));
+        let index = open_index_at(
+            &path,
+            lexical_config(name, NgramSet::SingleTerm as u8, FrequentwordType::None),
+            TEXT_SCHEMA,
+            2,
+        )
+        .await;
+        index_and_commit(&index, &serde_json::json!([{"body": text}]).to_string()).await;
+        let highlight = Highlight {
+            field: "body".into(),
+            fragment_size: size,
+            ..Default::default()
+        };
+        let result = index
+            .search(SearchRequest {
+                query_string: query,
+                return_documents: Some(DocumentOption {
+                    highlights: vec![highlight.clone()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .await;
+        assert_eq!(result.count_total, 1);
+        assert_eq!(result.documents[0]["body"], expected);
+
+        let markup = highlighter(&index, vec![highlight], vec![query.into()]).await;
+        let doc = index
+            .read()
+            .await
+            .get_document(0, false, &Some(markup), &HashSet::new(), &[])
+            .await
+            .unwrap();
+        assert_eq!(doc["body"], expected);
+        finish(index, &path).await;
+    }
+}
+
 /// NgramFF is queried: the frequent bigram phrase hits only the document where those terms are adjacent.
 #[tokio::test]
 async fn ngram_ff_phrase_finds_bigram_doc() {

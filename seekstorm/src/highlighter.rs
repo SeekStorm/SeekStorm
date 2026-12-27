@@ -115,6 +115,7 @@ pub(crate) fn add_fragment<'a>(
     let mut expected_pattern = usize::MAX;
     let mut expected_index = usize::MAX;
 
+    let mut first_start = 0;
     let mut first_end = 0;
     let mut set = vec![0; query_terms_ac.patterns_len()];
     let mut sequence_length = 1;
@@ -124,6 +125,7 @@ pub(crate) fn add_fragment<'a>(
     } else {
         for mat in query_terms_ac.find_iter(fragment.text) {
             if first_end == 0 {
+                first_start = mat.start();
                 first_end = mat.end();
             }
 
@@ -158,9 +160,27 @@ pub(crate) fn add_fragment<'a>(
             Some(value) => idx += value,
         }
 
-        let adjusted_fragment = &fragment.text[idx..];
-        fragment.text = adjusted_fragment;
+        let mut end = fragment.text.len();
         fragment.trim_left = true;
+        if idx > first_start {
+            // The trailing window would discard the first match. Anchor it to
+            // that match instead, extending to complete words on both sides.
+            idx = (first_end - fragment_size).min(first_start);
+            while !fragment.text.is_char_boundary(idx) {
+                idx -= 1;
+            }
+            idx = fragment.text[..idx].rfind(' ').map_or(0, |pos| pos + 1);
+
+            end = first_end;
+            end += fragment.text[end..]
+                .find(' ')
+                .unwrap_or(fragment.text.len() - end);
+            fragment.trim_right = end < fragment.text.len();
+            fragment.trim_left = idx > 0;
+        }
+
+        let adjusted_fragment = &fragment.text[idx..end];
+        fragment.text = adjusted_fragment;
     } else if fragment.text.len() > fragment_size {
         let mut idx = fragment_size;
 
