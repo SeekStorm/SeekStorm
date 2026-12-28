@@ -1681,8 +1681,6 @@ pub(crate) fn tokenizer_lite(
     non_unique_terms_raw
 }
 
-// ========== Tokenizer Tests ==========
-
 #[test]
 fn tokenizer_fold_diacritics_basic() {
     let text = "café";

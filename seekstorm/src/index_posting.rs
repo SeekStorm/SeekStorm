@@ -50,10 +50,10 @@ impl Shard {
         };
 
         let mut positions_count_sum = 0;
-        let mut field_positions_vec: SmallVec<[SmallVec<[u16; 8]>; 2]> = SmallVec::new();
+        let mut field_positions_vec: SmallVec<SmallVec<u16, 8>, 2> = SmallVec::new();
         for positions_uncompressed in term.field_positions_vec.iter() {
             positions_count_sum += positions_uncompressed.len();
-            let mut positions: SmallVec<[u16; 8]> = SmallVec::new();
+            let mut positions: SmallVec<u16, 8> = SmallVec::new();
             let mut previous_position: u16 = 0;
             for pos in positions_uncompressed.iter() {
                 if positions.is_empty() {
@@ -397,8 +397,8 @@ impl Shard {
         }
 
         let mut positions_sum = 0;
-        let mut positions_vec: SmallVec<[u16; 8]> = SmallVec::new();
-        let mut field_vec: SmallVec<[(usize, u32); 2]> = SmallVec::new();
+        let mut positions_vec: SmallVec<u16, 8> = SmallVec::new();
+        let mut field_vec: SmallVec<(usize, u32), 2> = SmallVec::new();
         for (field_id, field) in field_positions_vec.iter().enumerate() {
             if !field.is_empty() {
                 if field_positions_vec.len() == 1 {
@@ -591,7 +591,7 @@ impl Shard {
         };
 
         let compressed_position_size = if embed_flag {
-            let mut positions_vec: SmallVec<[u16; 8]> = SmallVec::new();
+            let mut positions_vec: SmallVec<u16, 8> = SmallVec::new();
             let mut data: u32 = 0;
             for field in field_vec.iter() {
                 for pos in field_positions_vec[field.0].iter() {

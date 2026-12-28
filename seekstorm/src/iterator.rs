@@ -336,8 +336,10 @@ pub(crate) async fn search_iterator_shard(
             &result_type,
             &AHashSet::new(),
             facet_filter,
+            &mut [],
             &plo_single,
             &mut not_query_list,
+            false,
             0.0,
         );
     }

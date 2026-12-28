@@ -1622,7 +1622,11 @@ impl QuantizedVector {
 
     #[cfg(target_arch = "x86_64")]
     #[inline(always)]
-    pub unsafe fn quantize_affine_avx2(values: &[f32], scale: f32, zero_point: i16) -> Vec<i8> {
+    pub(crate) unsafe fn quantize_affine_avx2(
+        values: &[f32],
+        scale: f32,
+        zero_point: i16,
+    ) -> Vec<i8> {
         unsafe {
             let inv_scale = 1.0 / scale;
 

@@ -216,7 +216,7 @@ mod tests {
     fn passes(center: &Point, radius_km: f64, p: &Point) -> bool {
         let ranges = point_distance_to_morton_ranges(center, radius_km, &DistanceUnit::Kilometers);
         let code = encode_morton_2_d(p);
-        ranges.iter().any(|r| r.contains(&code))
+        morton_ranges_contain_morton_code(&ranges, code)
     }
 
     #[test]

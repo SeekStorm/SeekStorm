@@ -181,8 +181,10 @@ pub(crate) async fn union_docid<'a>(
 
             single_docid(
                 shard,
+                non_unique_query_list,
                 query_list,
                 not_query_list,
+                false,
                 &query_list[single_term_index].blocks
                     [query_list[single_term_index].p_block as usize],
                 single_term_index,
@@ -1176,6 +1178,7 @@ pub(crate) async fn union_docid_2<'a>(
     let filtered = !not_query_list.is_empty()
         || !field_filter_set.is_empty()
         || !shard.delete_hashset.is_empty();
+
     let mut count = 0;
     if filtered {
         single_blockid(
@@ -1183,6 +1186,7 @@ pub(crate) async fn union_docid_2<'a>(
             non_unique_query_list,
             &mut query_list[0..1].to_vec(),
             not_query_list,
+            false,
             result_count_arc,
             search_result,
             top_k,
@@ -1198,6 +1202,7 @@ pub(crate) async fn union_docid_2<'a>(
             non_unique_query_list,
             &mut query_list[1..2].to_vec(),
             not_query_list,
+            false,
             result_count_arc,
             search_result,
             top_k,
@@ -1259,6 +1264,7 @@ pub(crate) async fn union_docid_2<'a>(
             non_unique_query_list,
             &mut query_list[0..1].to_vec(),
             not_query_list,
+            false,
             result_count_arc,
             search_result,
             top_k,
@@ -1281,6 +1287,7 @@ pub(crate) async fn union_docid_2<'a>(
             non_unique_query_list,
             &mut query_list[1..2].to_vec(),
             not_query_list,
+            false,
             result_count_arc,
             search_result,
             top_k,

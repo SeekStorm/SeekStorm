@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.5.0] - 2026-12-27
+
+### Fixed
+
+- Fixed **phrase queries** that consist solely of **repeated terms**, like "alpha alpha" or "the the":
+  - Documents where the repeated terms are not adjacent are no longer returned or counted. Fixed for all result types (`Topk`, `TopkCount`, `Count`), for both committed and uncommitted documents (realtime search).
+  - Phrases of a repeated frequent word, like "the the", no longer return the unfiltered results of the single word.
+  - Fixed incomplete result counts for indexes with more than 65,536 documents per shard.
+  - Fixed a crash for indexes with a single indexed field, if a document contains many occurrences of the term.
+- Fixed **phrase queries combined with a field filter** in multi-field indexes, where matching documents could be missed or wrong documents returned. Fixed for both committed and uncommitted documents.
+- Fixed **phrase queries in indexes with three or more indexed fields**, where matches in the third field could be missed or wrongly reported. Fixed for both committed and uncommitted documents.
+- Fixed **multi-term queries with a field filter** returning no results, if the index has only a single indexed field. The redundant field filter is now ignored.
+
+- Keep query matches in truncated highlight fragments. PR #92 by @yqia03
+
+### Added
+
+- Added tests for repeated-term phrases, phrases in multi-field indexes, and field filters, covering all result types, and both committed and uncommitted documents.
+
+### Changed
+
+- ⚠️ **Index format changed** (`INDEX_FORMAT_VERSION_MAJOR` 6 -> 7): existing indexes have to be recreated.
+- Upgraded `gxhash` from 3.5.0 to 5.0.0 (faster hashing). `gxhash` 5 generates different hash values than `gxhash` 3.
+- The hash function an index was created with is now stored in `index.json`: `hash_type`, `hash_version_major`, and `hash_fingerprint`.
+  `open_index` returns an `incompatible index hash` error if they differ from the current build. Previously, such an index opened normally, but searches returned no results.
+  This happens e.g. when an index is created with the `gxhash` feature and opened without it, or if the hash values change after an `ahash` update.
+- The `gxhash` version is now pinned to 5.0.0, the `ahash` version is pinned to 0.8.17 for improved index compatibility.
+
+- smallvec updated from v1.16.7 to v2.0.0. Signature changes applied. 
+
 ## [5.4.1] - 2026-12-21
 
 ### Improved

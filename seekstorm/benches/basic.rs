@@ -172,9 +172,24 @@ fn verify_docid(a: &[ResultItem], b: &[ResultItem], display: bool) -> usize {
     let len = a.len().max(b.len());
     for i in 0..len {
         match (a.get(i), b.get(i)) {
-            (Some(x), Some(y)) if x.doc_id != y.doc_id /*|| (x.score - y.score).abs() > f32::EPSILON*/ => if display {println!("index {}: {} {} != {} {}",i,x.doc_id,x.score,y.doc_id,y.score)},
-            (Some(x), None) => if display {println!("index {}: {} {} only in a",i,x.doc_id,x.score)},
-            (None, Some(y)) => if display {println!("index {}: {} {} only in b",i,y.doc_id,y.score)},
+            (Some(x), Some(y)) if x.doc_id != y.doc_id => {
+                if display {
+                    println!(
+                        "index {}: {} {} != {} {}",
+                        i, x.doc_id, x.score, y.doc_id, y.score
+                    )
+                }
+            }
+            (Some(x), None) => {
+                if display {
+                    println!("index {}: {} {} only in a", i, x.doc_id, x.score)
+                }
+            }
+            (None, Some(y)) => {
+                if display {
+                    println!("index {}: {} {} only in b", i, y.doc_id, y.score)
+                }
+            }
             _ => continue, // equal, so nothing to record
         }
         mismatch_count += 1;

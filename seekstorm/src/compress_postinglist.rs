@@ -443,8 +443,8 @@ pub(crate) fn docid_iterator(
         .get_mut(&key_hash)
         .unwrap();
 
-    let mut field_vec: SmallVec<[(u16, usize); 2]> = SmallVec::new();
-    let mut field_vec_ngram1 = SmallVec::new();
+    let mut field_vec: SmallVec<(u16, usize), 2> = SmallVec::new();
+    let mut field_vec_ngram1: SmallVec<(u16, usize), 2> = SmallVec::new();
     let mut field_vec_ngram2 = SmallVec::new();
     let mut field_vec_ngram3 = SmallVec::new();
 

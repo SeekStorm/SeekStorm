@@ -91,7 +91,7 @@ impl Shard {
                 }
                 DocumentCompression::Lz4 => {
                     let decompressed_doc =
-                        lz4_flex::decompress_size_prepended(compressed_doc).unwrap();
+                        lz4_flex::block::decompress_size_prepended(compressed_doc).unwrap();
                     let doc: Document = serde_json::from_slice(&decompressed_doc).unwrap();
                     doc
                 }
@@ -137,7 +137,7 @@ impl Shard {
                 }
                 DocumentCompression::Lz4 => {
                     let decompressed_doc =
-                        lz4_flex::decompress_size_prepended(compressed_doc).unwrap();
+                        lz4_flex::block::decompress_size_prepended(compressed_doc).unwrap();
                     let doc: Document = serde_json::from_slice(&decompressed_doc).unwrap();
                     doc
                 }
@@ -251,7 +251,7 @@ impl Shard {
             }
             DocumentCompression::Lz4 => {
                 let serialized = serde_json::to_vec(&document).unwrap();
-                lz4_flex::compress_prepend_size(&serialized)
+                lz4_flex::block::compress_prepend_size(&serialized)
             }
             DocumentCompression::Zstd => {
                 let serialized = serde_json::to_vec(&document).unwrap();

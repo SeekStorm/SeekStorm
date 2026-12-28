@@ -163,8 +163,6 @@ pub(crate) fn add_fragment<'a>(
         let mut end = fragment.text.len();
         fragment.trim_left = true;
         if idx > first_start {
-            // The trailing window would discard the first match. Anchor it to
-            // that match instead, extending to complete words on both sides.
             idx = (first_end - fragment_size).min(first_start);
             while !fragment.text.is_char_boundary(idx) {
                 idx -= 1;

@@ -680,7 +680,7 @@ async fn index_creation_and_basic_indexing() {
         ..Default::default()
     };
 
-    let index = seekstorm::index::create_index(&path, config, &schema, &[])
+    let index = create_index(&path, config, &schema, &[])
         .mute(true)
         .await
         .unwrap();
@@ -719,7 +719,7 @@ async fn multiple_documents_indexing() {
         ..Default::default()
     };
 
-    let index = seekstorm::index::create_index(&path, config, &schema, &[])
+    let index = create_index(&path, config, &schema, &[])
         .mute(true)
         .await
         .unwrap();
@@ -765,7 +765,7 @@ async fn empty_query_iteration() {
         ..Default::default()
     };
 
-    let index = seekstorm::index::create_index(&path, config, &schema, &[])
+    let index = create_index(&path, config, &schema, &[])
         .mute(true)
         .await
         .unwrap();
@@ -811,7 +811,7 @@ async fn search_with_offset_and_length() {
         ..Default::default()
     };
 
-    let index = seekstorm::index::create_index(&path, config, &schema, &[])
+    let index = create_index(&path, config, &schema, &[])
         .mute(true)
         .await
         .unwrap();

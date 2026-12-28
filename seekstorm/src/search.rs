@@ -1375,13 +1375,19 @@ impl Search for IndexArc {
         let length = search_request.length;
         let result_type = search_request.result_type.clone();
         let include_uncommitted = search_request.include_uncommitted;
-        let field_filter = search_request.field_filter.clone();
         let query_facets = search_request.query_facets.clone();
         let facet_filter = search_request.facet_filter.clone();
         let result_sort = search_request.result_sort.clone();
         let query_rewriting = search_request.query_rewriting.clone();
 
         let index_ref = self.read().await;
+
+        let field_filter = if index_ref.indexed_field_vec.len() < 2 {
+            Vec::new()
+        } else {
+            search_request.field_filter.clone()
+        };
+
         let original_query = query_string.clone();
 
         let (edit_distance_max, term_length_threshold, correct, complete, suggestion_length) =
@@ -2296,7 +2302,6 @@ impl Search for IndexArc {
                         .results
                         .sort_by_key(|b| cmp::Reverse(b.doc_id));
                 } else {
-                    //for pure lexical we can truncate here, for hybrid we possibly need more candidates
                     if result_object.results.len() > search_request.offset + search_request.length {
                         result_object.results.select_nth_unstable_by(
                             search_request.offset + search_request.length - 1,
@@ -2324,7 +2329,6 @@ impl Search for IndexArc {
             if result_object.results.len() > length {
                 result_object.results.truncate(length);
             }
-
             result_object.offset = search_request.offset;
             result_object.length = search_request.length;
             result_object.count = result_object.results.len();
@@ -2503,6 +2507,7 @@ pub(crate) fn decode_posting_list_counts(
                     }
                 }
             }
+
             posting_count_list += posting_count as u32 + 1;
         }
     }
@@ -3165,6 +3170,7 @@ pub(crate) fn set_query_facets(
                         };
                     }
                 }
+
                 QueryFacet::None => {}
             };
         }
@@ -3554,7 +3560,6 @@ impl Shard {
                 let key0: u32 = term.key0;
                 let key_hash: u64 = term.key_hash;
                 let term_no_diacritics_umlaut_case = &non_unique_term.term;
-
                 let mut idf = 0.0;
                 let mut idf_ngram1 = 0.0;
                 let mut idf_ngram2 = 0.0;
@@ -3681,7 +3686,6 @@ impl Shard {
                                             shard_ref.segments_index[key0 as usize]
                                                 .segment
                                                 .get(&key_hash);
-
                                         if let Some(plo) = posting_list_object_index_option {
                                             posting_count = plo.posting_count;
                                             posting_count_ngram_1 = plo.posting_count_ngram_1;
@@ -3814,7 +3818,6 @@ impl Shard {
                             }
                             _ => preceding_ngram_count += 2,
                         };
-
                         non_unique_query_list.push(nu_plo);
                     }
                 }
@@ -3846,7 +3849,6 @@ impl Shard {
             }
             not_query_list = not_query_list_map.into_values().collect();
             query_list = query_list_map.into_values().collect();
-
             if shard_ref.index_config.access_type == AccessType::Mmap {
                 for plo in query_list.iter_mut() {
                     plo.blocks = &blocks_vec[plo.blocks_index - 1]
@@ -3870,11 +3872,16 @@ impl Shard {
                         &mut search_result,
                         offset + length,
                         &facet_filter_sparse,
+                        //query_facets,
+                        //result_sort.clone(),
                     )
                     .await;
                 }
             } else if query_list_len == 1 {
-                if !(shard_ref.uncommitted && include_uncommitted)
+                let phrase_query =
+                    query_type_mut == QueryType::Phrase && non_unique_query_list_len >= 2;
+                if !phrase_query
+                    && !(shard_ref.uncommitted && include_uncommitted)
                     && offset + length <= 1000
                     && not_query_list.is_empty()
                     && field_filter_set.is_empty()
@@ -3892,6 +3899,7 @@ impl Shard {
                         .clone_from(&frequentword_result_object.query_terms);
                     result_object.count = frequentword_result_object.count;
                     result_object.count_total = frequentword_result_object.count_total;
+
                     if result_type != ResultType::Count {
                         result_object.results.extend_from_slice(
                             &frequentword_result_object.results
@@ -3917,6 +3925,7 @@ impl Shard {
                                 })
                                 .take(facet.length.max(facet_cap) as usize)
                                 .collect::<Vec<_>>();
+
                             if !v.is_empty() {
                                 facets.insert(facet.field.clone(), v);
                             }
@@ -3932,6 +3941,7 @@ impl Shard {
                     &mut non_unique_query_list,
                     &mut query_list,
                     &mut not_query_list,
+                    phrase_query,
                     &result_count_arc,
                     &mut search_result,
                     offset + length,
@@ -3983,6 +3993,7 @@ impl Shard {
                                 &mut non_unique_query_list,
                                 &mut query_list_required_terms,
                                 &mut not_query_list,
+                                false,
                                 &result_count_arc,
                                 &mut search_result,
                                 offset + length,
@@ -4125,6 +4136,7 @@ impl Shard {
                                         &mut non_unique_query_list,
                                         &mut query_list_required_terms,
                                         &mut not_query_list,
+                                        false,
                                         &result_count_arc,
                                         &mut search_result,
                                         offset + length,
@@ -4249,16 +4261,8 @@ async fn search_shard_locked(
     aggregate_results: bool,
     shard_number: usize,
 ) -> (Option<SearchResult>, Option<SearchResult>) {
-    //The top-L global hits are distributed randomly across the shards (following a multinomial distribution with p = 1/shard_number).
-    //The result is complete and correct if and only if no single shard contains more than k of these top-L hits.
-    //We are therefore looking for the smallest k such that: P(maximum number of top-L hits on any one shard ≤ k) ≥ 0.99
-    //
-    //You can verify whether the result is exact: if a shard returns a full set of k hits and its k-th score is still higher than the L-th score of the overall result,
-    //it is possible that some hits are missing from that shard. In such a case, you simply query that specific shard again with a larger value for k.
-    //This ensures you always obtain the exact result while rarely needing to perform follow-up queries.
     let length = if shard.indexed_doc_count > 1000 {
         let m = length as f64 / shard.shard_number as f64;
-        // 3.3 for 99% confidence level, 3.8 for 99.9% confidence level 
         ((m + 3.3 * m.sqrt() + 1.0).ceil() as usize).min(length)
     } else {
         length
@@ -4386,7 +4390,7 @@ fn search_shards_spin(
         && !matches!(search_mode, SearchMode::Lexical)
         && guards.iter().any(|shard| !shard.chunks_string.is_empty())
     {
-        return None; // embedding needs a write lock: Tokio path
+        return None;
     }
     #[allow(clippy::type_complexity)]
     let slots: Vec<std::sync::Mutex<Option<(Option<SearchResult>, Option<SearchResult>)>>> = (0
@@ -4395,7 +4399,6 @@ fn search_shards_spin(
         .collect();
 
     SPIN_GATE.run_adaptive(guards.len(), |i| {
-        // pool workers are not Tokio threads: enter the runtime context, in case the shard search needs one
         let _enter = INDEX_RUNTIME.enter();
         let shard_ref: &Shard = &guards[i];
         let result = futures::executor::block_on(search_shard_locked(

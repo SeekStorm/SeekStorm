@@ -5,7 +5,6 @@ use seekstorm::geo_search::{
     decode_morton_2_d, encode_morton_2_d, euclidian_distance, morton_ranges_contain_morton_code,
     point_distance_to_morton_ranges,
 };
-use seekstorm::index::DistanceField;
 use seekstorm::prelude::*;
 use std::collections::HashSet;
 use std::fs;

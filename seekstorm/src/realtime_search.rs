@@ -7,7 +7,9 @@ use ahash::{AHashMap, AHashSet};
 use smallvec::SmallVec;
 
 use crate::{
-    add_result::{B, K, SIGMA, facet_count, is_facet_filter, read_multifield_vec},
+    add_result::{
+        B, K, SIGMA, embedded_position_index, facet_count, is_facet_filter, read_multifield_vec,
+    },
     index::{
         AccessType, DOCUMENT_LENGTH_COMPRESSION, DUMMY_VEC_8, LexicalSimilarity, NgramType,
         NonUniquePostingListObjectQuery, NonUniqueTermObject, PostingListObjectQuery, STOP_BIT,
@@ -24,11 +26,7 @@ pub(crate) fn get_next_position_uncommitted(
     plo: &mut NonUniquePostingListObjectQuery,
 ) -> u32 {
     if plo.is_embedded {
-        return plo.embedded_positions[if plo.p_field == 0 {
-            plo.p_pos as usize
-        } else {
-            plo.field_vec[plo.p_field - 1].1 + plo.p_pos as usize
-        }];
+        return plo.embedded_positions[embedded_position_index(plo)];
     }
 
     if (shard.postings_buffer[plo.positions_pointer] & STOP_BIT) != 0 {
@@ -49,6 +47,257 @@ pub(crate) fn get_next_position_uncommitted(
     }
 }
 
+/// Phrase check for an uncommitted document: verifies that the terms of the phrase occur adjacent to each other,
+/// in the order of the query, within one of the fields (restricted by the field filter, if any).
+/// Used both for phrases with multiple unique terms, and for phrases of a single repeated term e.g. "the the".
+/// The positions of all terms in query_list must have been decoded with decode_positions_uncommitted(plo, true).
+fn phrase_match_uncommitted(
+    shard: &Shard,
+    non_unique_query_list: &mut [NonUniquePostingListObjectQuery],
+    query_list: &[PostingListObjectQuery],
+    field_filter_set: &AHashSet<u16>,
+) -> bool {
+    let len = query_list.len();
+    let mut index_transpose = vec![0; len];
+    for i in 0..len {
+        index_transpose[query_list[i].term_index_unique] = i;
+    }
+
+    let mut phrasematch_count = 0;
+    if shard.indexed_field_vec.len() == 1 {
+        for plo in non_unique_query_list.iter_mut() {
+            plo.p_pos = 0;
+            let item = &query_list[index_transpose[plo.term_index_unique]];
+            plo.positions_pointer = item.positions_pointer as usize;
+            plo.positions_count = item.positions_count;
+
+            plo.is_embedded = item.is_embedded;
+            plo.embedded_positions = item.embedded_positions;
+
+            plo.pos = get_next_position_uncommitted(shard, plo);
+        }
+
+        non_unique_query_list
+            .sort_by(|x, y| x.positions_count.partial_cmp(&y.positions_count).unwrap());
+
+        let t1 = 0;
+        let mut t2 = 1;
+        let mut pos1 = non_unique_query_list[t1].pos;
+        let mut pos2 = non_unique_query_list[t2].pos;
+
+        loop {
+            match (pos1 + non_unique_query_list[t2].term_index_nonunique as u32)
+                .cmp(&(pos2 + non_unique_query_list[t1].term_index_nonunique as u32))
+            {
+                std::cmp::Ordering::Less => {
+                    if t2 > 1 {
+                        t2 = 1;
+                        pos2 = non_unique_query_list[t2].pos;
+                    }
+
+                    non_unique_query_list[t1].p_pos += 1;
+                    if non_unique_query_list[t1].p_pos
+                        == non_unique_query_list[t1].positions_count as i32
+                    {
+                        break;
+                    }
+                    pos1 +=
+                        get_next_position_uncommitted(shard, &mut non_unique_query_list[t1]) + 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    non_unique_query_list[t2].p_pos += 1;
+                    if non_unique_query_list[t2].p_pos
+                        == non_unique_query_list[t2].positions_count as i32
+                    {
+                        break;
+                    }
+                    pos2 = non_unique_query_list[t2].pos
+                        + get_next_position_uncommitted(shard, &mut non_unique_query_list[t2])
+                        + 1;
+                    non_unique_query_list[t2].pos = pos2;
+                }
+                std::cmp::Ordering::Equal => {
+                    if t2 + 1 < non_unique_query_list.len() {
+                        t2 += 1;
+
+                        pos2 = non_unique_query_list[t2].pos;
+                        continue;
+                    }
+
+                    phrasematch_count += 1;
+                    if phrasematch_count >= 1 {
+                        break;
+                    }
+
+                    t2 = 1;
+                    non_unique_query_list[t1].p_pos += 1;
+                    if non_unique_query_list[t1].p_pos
+                        == non_unique_query_list[t1].positions_count as i32
+                    {
+                        break;
+                    }
+                    non_unique_query_list[t2].p_pos += 1;
+                    if non_unique_query_list[t2].p_pos
+                        == non_unique_query_list[t2].positions_count as i32
+                    {
+                        break;
+                    }
+
+                    pos1 +=
+                        get_next_position_uncommitted(shard, &mut non_unique_query_list[t1]) + 1;
+                    pos2 = non_unique_query_list[t2].pos
+                        + get_next_position_uncommitted(shard, &mut non_unique_query_list[t2])
+                        + 1;
+                    non_unique_query_list[t2].pos = pos2;
+                }
+            }
+        }
+    } else {
+        for plo in non_unique_query_list.iter_mut() {
+            let item = &query_list[index_transpose[plo.term_index_unique]];
+            plo.positions_pointer = item.positions_pointer as usize;
+            plo.is_embedded = item.is_embedded;
+            plo.embedded_positions = item.embedded_positions;
+            plo.field_vec.clone_from(&item.field_vec);
+            plo.p_pos = 0;
+            plo.positions_count = item.positions_count;
+            plo.p_field = 0;
+        }
+
+        'main: for i in 0..shard.indexed_field_vec.len() as u16 {
+            for plo in non_unique_query_list.iter_mut() {
+                while plo.field_vec[plo.p_field].0 < i {
+                    if !plo.is_embedded {
+                        for _ in plo.p_pos..plo.field_vec[plo.p_field].1 as i32 {
+                            get_next_position_uncommitted(shard, plo);
+                        }
+                    }
+                    if plo.p_field < plo.field_vec.len() - 1 {
+                        plo.p_field += 1;
+                        plo.p_pos = 0;
+                    } else {
+                        break 'main;
+                    }
+                }
+                if plo.field_vec[plo.p_field].0 > i {
+                    continue 'main;
+                }
+            }
+
+            if !field_filter_set.is_empty() && !field_filter_set.contains(&i) {
+                continue;
+            }
+
+            for plo in non_unique_query_list.iter_mut() {
+                plo.p_pos = 0;
+                plo.positions_count = plo.field_vec[plo.p_field].1 as u32;
+                plo.pos = get_next_position_uncommitted(shard, plo);
+            }
+
+            non_unique_query_list
+                .sort_by(|x, y| x.positions_count.partial_cmp(&y.positions_count).unwrap());
+
+            let t1 = 0;
+            let mut t2 = 1;
+            let mut pos1 = non_unique_query_list[t1].pos;
+            let mut pos2 = non_unique_query_list[t2].pos;
+
+            loop {
+                match (pos1 + non_unique_query_list[t2].term_index_nonunique as u32)
+                    .cmp(&(pos2 + non_unique_query_list[t1].term_index_nonunique as u32))
+                {
+                    std::cmp::Ordering::Less => {
+                        if t2 > 1 {
+                            t2 = 1;
+                            pos2 = non_unique_query_list[t2].pos;
+                        }
+
+                        non_unique_query_list[t1].p_pos += 1;
+                        if non_unique_query_list[t1].p_pos
+                            == non_unique_query_list[t1].positions_count as i32
+                        {
+                            if (i as usize) < shard.indexed_field_vec.len() - 1 {
+                                for item in non_unique_query_list.iter_mut().skip(1) {
+                                    item.p_pos += 1
+                                }
+                            }
+                            break;
+                        }
+                        pos1 +=
+                            get_next_position_uncommitted(shard, &mut non_unique_query_list[t1])
+                                + 1;
+                    }
+                    std::cmp::Ordering::Greater => {
+                        non_unique_query_list[t2].p_pos += 1;
+                        if non_unique_query_list[t2].p_pos
+                            == non_unique_query_list[t2].positions_count as i32
+                        {
+                            if (i as usize) < shard.indexed_field_vec.len() - 1 {
+                                for (j, item) in non_unique_query_list.iter_mut().enumerate() {
+                                    if j != t2 {
+                                        item.p_pos += 1
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                        pos2 = non_unique_query_list[t2].pos
+                            + get_next_position_uncommitted(shard, &mut non_unique_query_list[t2])
+                            + 1;
+                        non_unique_query_list[t2].pos = pos2;
+                    }
+                    std::cmp::Ordering::Equal => {
+                        if t2 + 1 < non_unique_query_list.len() {
+                            t2 += 1;
+                            pos2 = non_unique_query_list[t2].pos;
+                            continue;
+                        }
+
+                        phrasematch_count += 1;
+                        if phrasematch_count >= 1 {
+                            break 'main;
+                        }
+
+                        t2 = 1;
+                        non_unique_query_list[t1].p_pos += 1;
+                        if non_unique_query_list[t1].p_pos
+                            == non_unique_query_list[t1].positions_count as i32
+                        {
+                            if (i as usize) < shard.indexed_field_vec.len() - 1 {
+                                for item in non_unique_query_list.iter_mut().skip(1) {
+                                    item.p_pos += 1
+                                }
+                            }
+                            break;
+                        }
+                        non_unique_query_list[t2].p_pos += 1;
+                        if non_unique_query_list[t2].p_pos
+                            == non_unique_query_list[t2].positions_count as i32
+                        {
+                            if (i as usize) < shard.indexed_field_vec.len() - 1 {
+                                for item in non_unique_query_list.iter_mut().skip(2) {
+                                    item.p_pos += 1
+                                }
+                            }
+                            break;
+                        }
+
+                        pos1 +=
+                            get_next_position_uncommitted(shard, &mut non_unique_query_list[t1])
+                                + 1;
+                        pos2 = non_unique_query_list[t2].pos
+                            + get_next_position_uncommitted(shard, &mut non_unique_query_list[t2])
+                            + 1;
+                        non_unique_query_list[t2].pos = pos2;
+                    }
+                }
+            }
+        }
+    }
+
+    phrasematch_count > 0
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn add_result_singleterm_uncommitted(
     shard: &Shard,
@@ -59,9 +308,10 @@ pub(crate) fn add_result_singleterm_uncommitted(
     result_type: &ResultType,
     field_filter_set: &AHashSet<u16>,
     facet_filter: &[FilterSparse],
-
+    non_unique_query_list: &mut [NonUniquePostingListObjectQuery],
     plo_single: &mut PostingListObjectQuery,
     not_query_list: &mut [PostingListObjectQuery],
+    phrase_query: bool,
 ) {
     if !shard.delete_hashset.is_empty() && shard.delete_hashset.contains(&docid) {
         return;
@@ -93,12 +343,13 @@ pub(crate) fn add_result_singleterm_uncommitted(
         return;
     };
 
-    let filtered = !not_query_list.is_empty()
+    let filtered = phrase_query
+        || !not_query_list.is_empty()
         || !field_filter_set.is_empty()
         || !shard.delete_hashset.is_empty()
         || !facet_filter.is_empty();
 
-    shard.decode_positions_uncommitted(plo_single, false);
+    shard.decode_positions_uncommitted(plo_single, phrase_query);
 
     if !field_filter_set.is_empty()
         && plo_single.field_vec.len() + field_filter_set.len() <= shard.indexed_field_vec.len()
@@ -110,6 +361,24 @@ pub(crate) fn add_result_singleterm_uncommitted(
             }
         }
         if !match_flag {
+            return;
+        }
+    }
+
+    if phrase_query {
+        if !plo_single.field_vec.iter().any(|field| {
+            field.1 >= non_unique_query_list.len()
+                && (field_filter_set.is_empty() || field_filter_set.contains(&field.0))
+        }) {
+            return;
+        }
+
+        if !phrase_match_uncommitted(
+            shard,
+            non_unique_query_list,
+            std::slice::from_ref(plo_single),
+            field_filter_set,
+        ) {
             return;
         }
     }
@@ -222,257 +491,10 @@ pub(crate) fn add_result_multiterm_uncommitted(
         }
     }
 
-    if phrase_query {
-        let len = query_list.len();
-        let mut index_transpose = vec![0; len];
-        for i in 0..len {
-            index_transpose[query_list[i].term_index_unique] = i;
-        }
-
-        let mut phrasematch_count = 0;
-        if shard.indexed_field_vec.len() == 1 {
-            for plo in non_unique_query_list.iter_mut() {
-                plo.p_pos = 0;
-                let item = &query_list[index_transpose[plo.term_index_unique]];
-                plo.positions_pointer = item.positions_pointer as usize;
-                plo.positions_count = item.positions_count;
-
-                plo.is_embedded = item.is_embedded;
-                plo.embedded_positions = item.embedded_positions;
-
-                plo.pos = get_next_position_uncommitted(shard, plo);
-            }
-
-            non_unique_query_list
-                .sort_by(|x, y| x.positions_count.partial_cmp(&y.positions_count).unwrap());
-
-            let t1 = 0;
-            let mut t2 = 1;
-            let mut pos1 = non_unique_query_list[t1].pos;
-            let mut pos2 = non_unique_query_list[t2].pos;
-
-            loop {
-                match (pos1 + non_unique_query_list[t2].term_index_nonunique as u32)
-                    .cmp(&(pos2 + non_unique_query_list[t1].term_index_nonunique as u32))
-                {
-                    std::cmp::Ordering::Less => {
-                        if t2 > 1 {
-                            t2 = 1;
-                            pos2 = non_unique_query_list[t2].pos;
-                        }
-
-                        non_unique_query_list[t1].p_pos += 1;
-                        if non_unique_query_list[t1].p_pos
-                            == non_unique_query_list[t1].positions_count as i32
-                        {
-                            break;
-                        }
-                        pos1 +=
-                            get_next_position_uncommitted(shard, &mut non_unique_query_list[t1])
-                                + 1;
-                    }
-                    std::cmp::Ordering::Greater => {
-                        non_unique_query_list[t2].p_pos += 1;
-                        if non_unique_query_list[t2].p_pos
-                            == non_unique_query_list[t2].positions_count as i32
-                        {
-                            break;
-                        }
-                        pos2 = non_unique_query_list[t2].pos
-                            + get_next_position_uncommitted(shard, &mut non_unique_query_list[t2])
-                            + 1;
-                        non_unique_query_list[t2].pos = pos2;
-                    }
-                    std::cmp::Ordering::Equal => {
-                        if t2 + 1 < non_unique_query_list.len() {
-                            t2 += 1;
-                            pos2 = non_unique_query_list[t2].pos;
-                            continue;
-                        }
-
-                        phrasematch_count += 1;
-                        if phrasematch_count >= 1 {
-                            break;
-                        }
-
-                        t2 = 1;
-                        non_unique_query_list[t1].p_pos += 1;
-                        if non_unique_query_list[t1].p_pos
-                            == non_unique_query_list[t1].positions_count as i32
-                        {
-                            break;
-                        }
-                        non_unique_query_list[t2].p_pos += 1;
-                        if non_unique_query_list[t2].p_pos
-                            == non_unique_query_list[t2].positions_count as i32
-                        {
-                            break;
-                        }
-
-                        pos1 +=
-                            get_next_position_uncommitted(shard, &mut non_unique_query_list[t1])
-                                + 1;
-                        pos2 = non_unique_query_list[t2].pos
-                            + get_next_position_uncommitted(shard, &mut non_unique_query_list[t2])
-                            + 1;
-                        non_unique_query_list[t2].pos = pos2;
-                    }
-                }
-            }
-        } else {
-            for plo in non_unique_query_list.iter_mut() {
-                let item = &query_list[index_transpose[plo.term_index_unique]];
-                plo.positions_pointer = item.positions_pointer as usize;
-                plo.is_embedded = item.is_embedded;
-                plo.embedded_positions = item.embedded_positions;
-                plo.field_vec.clone_from(&item.field_vec);
-                plo.p_pos = 0;
-                plo.positions_count = item.positions_count;
-                plo.p_field = 0;
-            }
-
-            'main: for i in 0..shard.indexed_field_vec.len() as u16 {
-                for plo in non_unique_query_list.iter_mut() {
-                    while plo.field_vec[plo.p_field].0 < i {
-                        if !plo.is_embedded {
-                            for _ in plo.p_pos..plo.field_vec[plo.p_field].1 as i32 {
-                                get_next_position_uncommitted(shard, plo);
-                            }
-                        }
-                        if plo.p_field < plo.field_vec.len() - 1 {
-                            plo.p_field += 1;
-                            plo.p_pos = 0;
-                        } else {
-                            break 'main;
-                        }
-                    }
-                    if plo.field_vec[plo.p_field].0 > i {
-                        continue 'main;
-                    }
-                }
-
-                for plo in non_unique_query_list.iter_mut() {
-                    plo.p_pos = 0;
-                    plo.positions_count = plo.field_vec[plo.p_field].1 as u32;
-                    plo.pos = get_next_position_uncommitted(shard, plo);
-                }
-
-                if !field_filter_set.is_empty() && !field_filter_set.contains(&i) {
-                    continue;
-                }
-
-                non_unique_query_list
-                    .sort_by(|x, y| x.positions_count.partial_cmp(&y.positions_count).unwrap());
-
-                let t1 = 0;
-                let mut t2 = 1;
-                let mut pos1 = non_unique_query_list[t1].pos;
-                let mut pos2 = non_unique_query_list[t2].pos;
-
-                loop {
-                    match (pos1 + non_unique_query_list[t2].term_index_nonunique as u32)
-                        .cmp(&(pos2 + non_unique_query_list[t1].term_index_nonunique as u32))
-                    {
-                        std::cmp::Ordering::Less => {
-                            if t2 > 1 {
-                                t2 = 1;
-                                pos2 = non_unique_query_list[t2].pos;
-                            }
-
-                            non_unique_query_list[t1].p_pos += 1;
-                            if non_unique_query_list[t1].p_pos
-                                == non_unique_query_list[t1].positions_count as i32
-                            {
-                                if (i as usize) < shard.indexed_field_vec.len() - 1 {
-                                    for item in non_unique_query_list.iter_mut().skip(1) {
-                                        item.p_pos += 1
-                                    }
-                                }
-                                break;
-                            }
-                            pos1 += get_next_position_uncommitted(
-                                shard,
-                                &mut non_unique_query_list[t1],
-                            ) + 1;
-                        }
-                        std::cmp::Ordering::Greater => {
-                            non_unique_query_list[t2].p_pos += 1;
-                            if non_unique_query_list[t2].p_pos
-                                == non_unique_query_list[t2].positions_count as i32
-                            {
-                                if (i as usize) < shard.indexed_field_vec.len() - 1 {
-                                    for (j, item) in non_unique_query_list.iter_mut().enumerate() {
-                                        if j != t2 {
-                                            item.p_pos += 1
-                                        }
-                                    }
-                                }
-                                break;
-                            }
-                            pos2 = non_unique_query_list[t2].pos
-                                + get_next_position_uncommitted(
-                                    shard,
-                                    &mut non_unique_query_list[t2],
-                                )
-                                + 1;
-                            non_unique_query_list[t2].pos = pos2;
-                        }
-                        std::cmp::Ordering::Equal => {
-                            if t2 + 1 < non_unique_query_list.len() {
-                                t2 += 1;
-                                pos2 = non_unique_query_list[t2].pos;
-                                continue;
-                            }
-
-                            phrasematch_count += 1;
-                            if phrasematch_count >= 1 {
-                                break 'main;
-                            }
-
-                            t2 = 1;
-                            non_unique_query_list[t1].p_pos += 1;
-                            if non_unique_query_list[t1].p_pos
-                                == non_unique_query_list[t1].positions_count as i32
-                            {
-                                if (i as usize) < shard.indexed_field_vec.len() - 1 {
-                                    for item in non_unique_query_list.iter_mut().skip(1) {
-                                        item.p_pos += 1
-                                    }
-                                }
-                                break;
-                            }
-                            non_unique_query_list[t2].p_pos += 1;
-                            if non_unique_query_list[t2].p_pos
-                                == non_unique_query_list[t2].positions_count as i32
-                            {
-                                if (i as usize) < shard.indexed_field_vec.len() - 1 {
-                                    for item in non_unique_query_list.iter_mut().skip(2) {
-                                        item.p_pos += 1
-                                    }
-                                }
-                                break;
-                            }
-
-                            pos1 += get_next_position_uncommitted(
-                                shard,
-                                &mut non_unique_query_list[t1],
-                            ) + 1;
-                            pos2 = non_unique_query_list[t2].pos
-                                + get_next_position_uncommitted(
-                                    shard,
-                                    &mut non_unique_query_list[t2],
-                                )
-                                + 1;
-                            non_unique_query_list[t2].pos = pos2;
-                        }
-                    }
-                }
-            }
-        }
-
-        if phrase_query && (phrasematch_count == 0) {
-            return;
-        }
+    if phrase_query
+        && !phrase_match_uncommitted(shard, non_unique_query_list, query_list, field_filter_set)
+    {
+        return;
     }
 
     match *result_type {
@@ -1180,7 +1202,8 @@ impl Shard {
         query_list = query_list_map.into_values().collect();
         let query_list_len = query_list.len();
 
-        let non_unique_query_list_count = non_unique_query_list.len();
+        let phrase_query =
+            query_type_mut == &mut QueryType::Phrase && non_unique_query_list.len() >= 2;
 
         if query_list_len == 0 {
         } else if query_list_len == 1 {
@@ -1196,6 +1219,7 @@ impl Shard {
                 search_result,
                 result_count_arc,
                 top_k,
+                phrase_query,
             );
         } else if query_type_mut == &QueryType::Union {
             self.union_docid_uncommitted(
@@ -1222,7 +1246,7 @@ impl Shard {
                 result_type,
                 field_filter_set,
                 facet_filter,
-                query_type_mut == &mut QueryType::Phrase && non_unique_query_list_count >= 2,
+                phrase_query,
             );
         }
     }
@@ -1242,8 +1266,10 @@ impl Shard {
         search_result: &mut SearchResultObject,
         result_count_arc: &Arc<AtomicUsize>,
         top_k: usize,
+        phrase_query: bool,
     ) {
-        let filtered = !not_query_list.is_empty()
+        let filtered = phrase_query
+            || !not_query_list.is_empty()
             || !field_filter_set.is_empty()
             || !self.delete_hashset.is_empty()
             || !facet_filter.is_empty();
@@ -1276,16 +1302,14 @@ impl Shard {
                 result_type,
                 field_filter_set,
                 facet_filter,
+                non_unique_query_list,
                 plo1,
                 not_query_list,
+                phrase_query,
             );
         }
 
         if result_type != &ResultType::Topk {
-            let filtered = !not_query_list.is_empty()
-                || !field_filter_set.is_empty()
-                || !self.delete_hashset.is_empty()
-                || !facet_filter.is_empty();
             result_count_arc.fetch_add(
                 if filtered {
                     result_count_local as usize
@@ -1317,7 +1341,7 @@ impl Shard {
 
         let position_size_byte_temp: u16 = read_u16_ref(&self.postings_buffer, &mut read_pointer);
 
-        let mut field_vec: SmallVec<[(u16, usize); 2]> = SmallVec::new();
+        let mut field_vec: SmallVec<(u16, usize), 2> = SmallVec::new();
         plo.is_embedded = position_size_byte_temp & 0b10000000_00000000 > 0;
 
         if !plo.is_embedded {
@@ -2057,8 +2081,10 @@ impl Shard {
                         result_type,
                         field_filter_set,
                         facet_filter,
+                        non_unique_query_list,
                         &mut query_list[term_index],
                         not_query_list,
+                        false,
                     );
                     if not_query_list.is_empty()
                         && field_filter_set.is_empty()

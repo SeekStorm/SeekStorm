@@ -23,8 +23,10 @@ use num_traits::FromPrimitive;
 #[allow(non_snake_case)]
 pub(crate) async fn single_docid<'a>(
     shard: &'a Shard,
+    non_unique_query_list: &mut [NonUniquePostingListObjectQuery<'a>],
     query_list: &mut Vec<PostingListObjectQuery<'a>>,
     not_query_list: &mut [PostingListObjectQuery<'a>],
+    phrase_query: bool,
     blo: &BlockObjectIndex,
     term_index: usize,
     result_count: &mut i32,
@@ -39,6 +41,7 @@ pub(crate) async fn single_docid<'a>(
     let filtered = !not_query_list.is_empty()
         || !field_filter_set.is_empty()
         || !shard.delete_hashset.is_empty()
+        || phrase_query
         || !search_result.topk_candidates.result_sort.is_empty()
         || (!search_result.query_facets.is_empty() || !facet_filter.is_empty())
             && result_type != &ResultType::Topk;
@@ -180,8 +183,10 @@ pub(crate) async fn single_docid<'a>(
                     result_type,
                     field_filter_set,
                     facet_filter,
+                    non_unique_query_list,
                     &plo,
                     not_query_list,
+                    phrase_query,
                     block_score,
                 );
             }
@@ -212,8 +217,10 @@ pub(crate) async fn single_docid<'a>(
                     result_type,
                     field_filter_set,
                     facet_filter,
+                    non_unique_query_list,
                     &plo,
                     not_query_list,
+                    phrase_query,
                     block_score,
                 );
             }
@@ -243,8 +250,10 @@ pub(crate) async fn single_docid<'a>(
                         result_type,
                         field_filter_set,
                         facet_filter,
+                        non_unique_query_list,
                         &plo,
                         not_query_list,
+                        phrase_query,
                         block_score,
                     );
 
@@ -277,8 +286,10 @@ pub(crate) async fn single_docid<'a>(
                         result_type,
                         field_filter_set,
                         facet_filter,
+                        non_unique_query_list,
                         &plo,
                         not_query_list,
+                        phrase_query,
                         block_score,
                     );
 
@@ -295,6 +306,7 @@ pub(crate) async fn single_blockid<'a>(
     non_unique_query_list: &mut [NonUniquePostingListObjectQuery<'a>],
     query_list: &mut Vec<PostingListObjectQuery<'a>>,
     not_query_list: &mut [PostingListObjectQuery<'a>],
+    phrase_query: bool,
     result_count_arc: &Arc<AtomicUsize>,
     search_result: &mut SearchResultObject<'_>,
     top_k: usize,
@@ -307,6 +319,7 @@ pub(crate) async fn single_blockid<'a>(
     let filtered = !not_query_list.is_empty()
         || !field_filter_set.is_empty()
         || !index.delete_hashset.is_empty()
+        || phrase_query
         || !search_result.topk_candidates.result_sort.is_empty()
         || (!search_result.query_facets.is_empty() || !facet_filter.is_empty())
             && result_type != &ResultType::Topk;
@@ -354,8 +367,10 @@ pub(crate) async fn single_blockid<'a>(
             {
                 single_docid(
                     index,
+                    non_unique_query_list,
                     query_list,
                     not_query_list,
+                    phrase_query,
                     blo,
                     term_index,
                     &mut result_count_local,
@@ -390,8 +405,10 @@ pub(crate) async fn single_blockid<'a>(
 
             single_docid(
                 index,
+                non_unique_query_list,
                 query_list,
                 not_query_list,
+                phrase_query,
                 blo,
                 term_index,
                 &mut result_count_local,

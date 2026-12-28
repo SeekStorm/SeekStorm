@@ -101,9 +101,9 @@ pub(crate) const VECTOR_FILENAME: &str = "vector.bin";
 
 const INDEX_HEADER_SIZE: u64 = 4;
 /// Incompatible index  format change: new library can't open old format, and old library can't open new format
-pub const INDEX_FORMAT_VERSION_MAJOR: u16 = 6;
+pub const INDEX_FORMAT_VERSION_MAJOR: u16 = 7;
 /// Backward compatible format change: new library can open old format, but old library can't open new format
-pub const INDEX_FORMAT_VERSION_MINOR: u16 = 1;
+pub const INDEX_FORMAT_VERSION_MINOR: u16 = 0;
 
 /// Maximum processed positions per term per document: default=65_536. E.g. 65,536 * 'the' per document, exceeding positions are ignored for search.
 pub const MAX_POSITIONS_PER_TERM: usize = 65_536;
@@ -721,10 +721,10 @@ pub(crate) struct PostingListObjectQuery<'a> {
     pub end_flag_block: bool,
     pub is_embedded: bool,
     pub embedded_positions: [u32; 4],
-    pub field_vec: SmallVec<[(u16, usize); 2]>,
-    pub field_vec_ngram1: SmallVec<[(u16, usize); 2]>,
-    pub field_vec_ngram2: SmallVec<[(u16, usize); 2]>,
-    pub field_vec_ngram3: SmallVec<[(u16, usize); 2]>,
+    pub field_vec: SmallVec<(u16, usize), 2>,
+    pub field_vec_ngram1: SmallVec<(u16, usize), 2>,
+    pub field_vec_ngram2: SmallVec<(u16, usize), 2>,
+    pub field_vec_ngram3: SmallVec<(u16, usize), 2>,
     pub bm25_flag: bool,
     pub op: QueryType,
 }
@@ -789,7 +789,7 @@ impl Default for PostingListObjectQuery<'_> {
 
 /// NonUniquePostingListObjectQuery manages these posting list for each non-unique query term during intersection.
 /// It references to the unique query terms.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct NonUniquePostingListObjectQuery<'a> {
     pub term_index_unique: usize,
     pub term_index_nonunique: usize,
@@ -802,7 +802,7 @@ pub(crate) struct NonUniquePostingListObjectQuery<'a> {
     pub is_embedded: bool,
     pub embedded_positions: [u32; 4],
     pub p_field: usize,
-    pub field_vec: SmallVec<[(u16, usize); 2]>,
+    pub field_vec: SmallVec<(u16, usize), 2>,
 }
 
 /// Terms are converted to hashs. The index is divided into key hash range partitioned segments.
@@ -2652,6 +2652,8 @@ pub(crate) async fn create_index_root(
                         + &index.index_format_version_major.to_string());
                 };
 
+                check_index_hash(index_path)?;
+
                 if index.index_format_version_major == 6 && index.index_format_version_minor == 0 {
                     index.index_config.document_compression = DocumentCompression::Zstd;
                 }
@@ -2675,11 +2677,7 @@ pub(crate) async fn create_index_root(
                     .unwrap();
                 }
 
-                serde_json::to_writer(
-                    &File::create(Path::new(index_path).join(INDEX_CONFIG_FILENAME)).unwrap(),
-                    &index.index_config,
-                )
-                .unwrap();
+                write_index_config(index_path, &index.index_config);
             }
 
             let index_arc = Arc::new(RwLock::new(index));
@@ -3149,6 +3147,8 @@ pub(crate) fn create_shard(
                         + &index.index_format_version_major.to_string());
                 };
 
+                check_index_hash(index_path)?;
+
                 if index.index_format_version_major == 6 && index.index_format_version_minor == 0 {
                     index.index_config.document_compression = DocumentCompression::Zstd;
                 }
@@ -3190,11 +3190,7 @@ pub(crate) fn create_shard(
                     .unwrap();
                 }
 
-                serde_json::to_writer(
-                    &File::create(Path::new(index_path).join(INDEX_CONFIG_FILENAME)).unwrap(),
-                    &index.index_config,
-                )
-                .unwrap();
+                write_index_config(index_path, &index.index_config);
             }
 
             Ok(index)
@@ -3280,10 +3276,10 @@ pub(crate) fn get_max_score(
         rank_position_pointer_range as usize - pointer_value
     };
 
-    let mut field_vec: SmallVec<[(u16, usize); 2]> = SmallVec::new();
-    let mut field_vec_ngram1 = SmallVec::new();
-    let mut field_vec_ngram2 = SmallVec::new();
-    let mut field_vec_ngram3 = SmallVec::new();
+    let mut field_vec: SmallVec<(u16, usize), 2> = SmallVec::new();
+    let mut field_vec_ngram1: SmallVec<(u16, usize), 2> = SmallVec::new();
+    let mut field_vec_ngram2: SmallVec<(u16, usize), 2> = SmallVec::new();
+    let mut field_vec_ngram3: SmallVec<(u16, usize), 2> = SmallVec::new();
 
     decode_positions_commit(
         posting_pointer_size,
@@ -4533,6 +4529,146 @@ pub(crate) fn hash32(term_bytes: &[u8]) -> u32 {
 pub(crate) fn hash64(term_bytes: &[u8]) -> u64 {
     HASHER_64.hash_one(term_bytes)
         & 0b1111111111111111111111111111111111111111111111111111111111111000
+}
+
+/// Hash function used for the term hashes stored in the index.
+#[cfg(any(
+    all(
+        feature = "gxhash",
+        target_arch = "x86_64",
+        target_feature = "aes",
+        target_feature = "sse2"
+    ),
+    all(
+        feature = "gxhash",
+        target_arch = "aarch64",
+        target_feature = "aes",
+        target_feature = "neon"
+    )
+))]
+const HASH_TYPE: &str = "gxhash";
+/// Major version of the gxhash crate. Must be updated together with the dependency in Cargo.toml.
+#[cfg(any(
+    all(
+        feature = "gxhash",
+        target_arch = "x86_64",
+        target_feature = "aes",
+        target_feature = "sse2"
+    ),
+    all(
+        feature = "gxhash",
+        target_arch = "aarch64",
+        target_feature = "aes",
+        target_feature = "neon"
+    )
+))]
+const HASH_VERSION_MAJOR: u16 = 5;
+
+/// Hash function used for the term hashes stored in the index.
+#[cfg(not(any(
+    all(
+        feature = "gxhash",
+        target_arch = "x86_64",
+        target_feature = "aes",
+        target_feature = "sse2"
+    ),
+    all(
+        feature = "gxhash",
+        target_arch = "aarch64",
+        target_feature = "aes",
+        target_feature = "neon"
+    )
+)))]
+const HASH_TYPE: &str = "ahash";
+/// Major version of the ahash crate. Must be updated together with the dependency in Cargo.toml.
+#[cfg(not(any(
+    all(
+        feature = "gxhash",
+        target_arch = "x86_64",
+        target_feature = "aes",
+        target_feature = "sse2"
+    ),
+    all(
+        feature = "gxhash",
+        target_arch = "aarch64",
+        target_feature = "aes",
+        target_feature = "neon"
+    )
+)))]
+const HASH_VERSION_MAJOR: u16 = 0;
+
+/// Identifies the hash function an index was created with. Stored in index.json next to the index configuration.
+/// An index can only be searched with the same hash function it was created with, otherwise no term would be found.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+struct IndexHash {
+    hash_type: String,
+    hash_version_major: u16,
+    /// Hash of fixed test data. Detects changed hash values that type and major version don't reveal:
+    /// ahash changes its hash values even between patch versions, and depending on the CPU features it is compiled for.
+    hash_fingerprint: String,
+}
+
+impl IndexHash {
+    /// The hash function of this build.
+    fn current() -> Self {
+        let data: Vec<u8> = (0..=255).collect();
+        let fingerprint = [1, 3, 8, 13, 16, 31, 64, 129, 256]
+            .iter()
+            .fold(0u64, |acc, &len| {
+                (acc.rotate_left(5) ^ hash64(&data[..len]) ^ hash32(&data[..len]) as u64)
+                    .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            });
+        IndexHash {
+            hash_type: HASH_TYPE.to_string(),
+            hash_version_major: HASH_VERSION_MAJOR,
+            hash_fingerprint: format!("{fingerprint:016x}"),
+        }
+    }
+}
+
+/// Index configuration and hash function, as stored in index.json
+#[derive(Serialize)]
+struct IndexConfigFile<'a> {
+    #[serde(flatten)]
+    index_config: &'a IndexConfig,
+    #[serde(flatten)]
+    index_hash: IndexHash,
+}
+
+fn write_index_config(index_path: &Path, index_config: &IndexConfig) {
+    serde_json::to_writer(
+        &File::create(index_path.join(INDEX_CONFIG_FILENAME)).unwrap(),
+        &IndexConfigFile {
+            index_config,
+            index_hash: IndexHash::current(),
+        },
+    )
+    .unwrap();
+}
+
+/// Returns an error if the existing index was created with a different hash function than the one used by this build.
+fn check_index_hash(index_path: &Path) -> Result<(), String> {
+    let current = IndexHash::current();
+    let stored = File::open(index_path.join(INDEX_CONFIG_FILENAME))
+        .ok()
+        .and_then(|file| serde_json::from_reader::<_, IndexHash>(BufReader::new(file)).ok());
+
+    match stored {
+        Some(stored) if stored == current => Ok(()),
+        Some(stored) => Err(format!(
+            "incompatible index hash: this build uses {} {} ({}), the index was created with {} {} ({})",
+            current.hash_type,
+            current.hash_version_major,
+            current.hash_fingerprint,
+            stored.hash_type,
+            stored.hash_version_major,
+            stored.hash_fingerprint
+        )),
+        None => Err(format!(
+            "incompatible index hash: this build uses {} {} ({}), the hash of the index is unknown",
+            current.hash_type, current.hash_version_major, current.hash_fingerprint
+        )),
+    }
 }
 
 static FREQUENT_EN: &str = include_str!("../assets/dictionaries/frequent_en.txt");
